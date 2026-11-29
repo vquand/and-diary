@@ -210,20 +210,23 @@ impl DateFormat {
 pub enum DiaryPlugin {
     Hanzi,
     Contour3d,
+    WashiTape,
 }
 
 impl DiaryPlugin {
     #[cfg(target_os = "android")]
-    pub const ALL: [Self; 2] = [Self::Hanzi, Self::Contour3d];
+    pub const ALL: [Self; 3] = [Self::Hanzi, Self::Contour3d, Self::WashiTape];
 
     pub const BIT_HANZI: i32 = 1 << 0;
     pub const BIT_CONTOUR_3D: i32 = 1 << 1;
+    pub const BIT_WASHI_TAPE: i32 = 1 << 2;
 
     #[cfg(target_os = "android")]
     pub fn id(self) -> &'static str {
         match self {
             Self::Hanzi => "plugin_hanzi",
             Self::Contour3d => "plugin_contour",
+            Self::WashiTape => "plugin_washi_tape",
         }
     }
 
@@ -232,6 +235,7 @@ impl DiaryPlugin {
         match self {
             Self::Hanzi => "Chinese word everyday",
             Self::Contour3d => "Contour line 3D",
+            Self::WashiTape => "Washi tape",
         }
     }
 
@@ -240,6 +244,7 @@ impl DiaryPlugin {
         match self {
             Self::Hanzi => "Load daily Hanzi stroke-practice cards in the day toolbox",
             Self::Contour3d => "Draw 2D contour maps and render them as smooth or block 3D terrain",
+            Self::WashiTape => "Pull and place decorative patterned Japanese washi tape strips on the page",
         }
     }
 }
@@ -251,6 +256,7 @@ pub struct AppSettings {
     pub date_format: DateFormat,
     pub plugin_hanzi: bool,
     pub plugin_contour: bool,
+    pub plugin_washi_tape: bool,
 }
 
 impl Default for AppSettings {
@@ -261,6 +267,7 @@ impl Default for AppSettings {
             date_format: DateFormat::default(),
             plugin_hanzi: true,
             plugin_contour: false,
+            plugin_washi_tape: false,
         }
     }
 }
@@ -270,6 +277,7 @@ impl AppSettings {
         match plugin {
             DiaryPlugin::Hanzi => self.plugin_hanzi,
             DiaryPlugin::Contour3d => self.plugin_contour,
+            DiaryPlugin::WashiTape => self.plugin_washi_tape,
         }
     }
 
@@ -277,6 +285,7 @@ impl AppSettings {
         match plugin {
             DiaryPlugin::Hanzi => self.plugin_hanzi = !self.plugin_hanzi,
             DiaryPlugin::Contour3d => self.plugin_contour = !self.plugin_contour,
+            DiaryPlugin::WashiTape => self.plugin_washi_tape = !self.plugin_washi_tape,
         }
     }
 
@@ -287,6 +296,9 @@ impl AppSettings {
         }
         if self.plugin_contour {
             mask |= DiaryPlugin::BIT_CONTOUR_3D;
+        }
+        if self.plugin_washi_tape {
+            mask |= DiaryPlugin::BIT_WASHI_TAPE;
         }
         mask
     }
@@ -386,6 +398,11 @@ pub fn load(path: &Path) -> AppSettings {
                     settings.plugin_contour = enabled;
                 }
             }
+            "plugin_washi_tape" => {
+                if let Some(enabled) = parse_bool(value) {
+                    settings.plugin_washi_tape = enabled;
+                }
+            }
             _ => {}
         }
     }
@@ -412,6 +429,7 @@ pub fn save(path: &Path, settings: AppSettings) -> io::Result<()> {
         writeln!(file, "date_format={}", settings.date_format.as_str())?;
         writeln!(file, "plugin_hanzi={}", settings.plugin_hanzi)?;
         writeln!(file, "plugin_contour={}", settings.plugin_contour)?;
+        writeln!(file, "plugin_washi_tape={}", settings.plugin_washi_tape)?;
         file.sync_all()?;
         fs::rename(&staged, path)
     })();
@@ -438,6 +456,7 @@ mod tests {
             date_format: DateFormat::Iso,
             plugin_hanzi: true,
             plugin_contour: false,
+            plugin_washi_tape: false,
         };
         save(&path, updated).unwrap();
         assert_eq!(load(&path), updated);
@@ -448,6 +467,7 @@ mod tests {
             date_format: DateFormat::Cjk,
             plugin_hanzi: false,
             plugin_contour: true,
+            plugin_washi_tape: true,
         };
         save(&path, updated).unwrap();
         assert_eq!(load(&path), updated);
@@ -460,6 +480,7 @@ mod tests {
         let mut settings = AppSettings::default();
         assert!(settings.is_plugin_enabled(DiaryPlugin::Hanzi));
         assert!(!settings.is_plugin_enabled(DiaryPlugin::Contour3d));
+        assert!(!settings.is_plugin_enabled(DiaryPlugin::WashiTape));
         assert_eq!(settings.plugins_mask(), DiaryPlugin::BIT_HANZI);
 
         settings.toggle_plugin(DiaryPlugin::Hanzi);
@@ -469,10 +490,16 @@ mod tests {
         settings.toggle_plugin(DiaryPlugin::Contour3d);
         assert_eq!(settings.plugins_mask(), DiaryPlugin::BIT_CONTOUR_3D);
 
+        settings.toggle_plugin(DiaryPlugin::WashiTape);
+        assert_eq!(
+            settings.plugins_mask(),
+            DiaryPlugin::BIT_CONTOUR_3D | DiaryPlugin::BIT_WASHI_TAPE
+        );
+
         settings.toggle_plugin(DiaryPlugin::Hanzi);
         assert_eq!(
             settings.plugins_mask(),
-            DiaryPlugin::BIT_HANZI | DiaryPlugin::BIT_CONTOUR_3D
+            DiaryPlugin::BIT_HANZI | DiaryPlugin::BIT_CONTOUR_3D | DiaryPlugin::BIT_WASHI_TAPE
         );
     }
 

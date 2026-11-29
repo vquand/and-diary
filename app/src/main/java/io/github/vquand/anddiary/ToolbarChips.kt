@@ -130,6 +130,7 @@ internal class SettingsChip(context: Context) : LinearLayout(context) {
             DiaryTool.BANK -> bankIcon
             DiaryTool.ERASER -> ToolIconKind.ERASER
             DiaryTool.SELECT -> ToolIconKind.SELECT
+            DiaryTool.WASHI_TAPE -> ToolIconKind.WASHI_TAPE
         }
         icon.iconColor = fg
         icon.inkColor = if (tool == DiaryTool.ERASER) null else color

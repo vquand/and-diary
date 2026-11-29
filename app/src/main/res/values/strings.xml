@@ -34,6 +34,16 @@
     <string name="contour_convert_done">Convert to 3D</string>
     <string name="contour_empty_warning">Draw at least one contour line first.</string>
     <string name="contour_save_failed">Could not save contour terrain.</string>
+    <string name="washi_button">Washi</string>
+    <string name="washi_description">Pull patterned washi tape strips onto the page</string>
+    <string name="washi_title">Washi tape</string>
+    <string name="washi_width">Width</string>
+    <string name="washi_edge">Ends</string>
+    <string name="washi_edge_torn">Torn</string>
+    <string name="washi_edge_clean">Clean</string>
+    <string name="washi_place_strip">Place strip</string>
+    <string name="washi_transparent_badge">Clear</string>
+    <string name="washi_pull_hint">Drag on the page to pull a strip, or tap to drop one.</string>
     <string name="hanzi_animate">▶ Animate</string>
     <string name="hanzi_hint">Hint</string>
     <string name="hanzi_guide">Guide</string>

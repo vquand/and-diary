@@ -679,12 +679,19 @@ class DiaryCoreTests {
     fun diaryPluginBitmaskMatchesRustFlags() {
         assertFalse(DiarySettings.isPluginEnabled(0, DiaryPlugin.HANZI))
         assertFalse(DiarySettings.isPluginEnabled(0, DiaryPlugin.CONTOUR_3D))
+        assertFalse(DiarySettings.isPluginEnabled(0, DiaryPlugin.WASHI_TAPE))
         assertTrue(DiarySettings.isPluginEnabled(1, DiaryPlugin.HANZI))
         assertFalse(DiarySettings.isPluginEnabled(1, DiaryPlugin.CONTOUR_3D))
+        assertFalse(DiarySettings.isPluginEnabled(1, DiaryPlugin.WASHI_TAPE))
         assertFalse(DiarySettings.isPluginEnabled(2, DiaryPlugin.HANZI))
         assertTrue(DiarySettings.isPluginEnabled(2, DiaryPlugin.CONTOUR_3D))
         assertTrue(DiarySettings.isPluginEnabled(3, DiaryPlugin.HANZI))
         assertTrue(DiarySettings.isPluginEnabled(3, DiaryPlugin.CONTOUR_3D))
+        assertFalse(DiarySettings.isPluginEnabled(3, DiaryPlugin.WASHI_TAPE))
+        assertTrue(DiarySettings.isPluginEnabled(4, DiaryPlugin.WASHI_TAPE))
+        assertTrue(DiarySettings.isPluginEnabled(7, DiaryPlugin.HANZI))
+        assertTrue(DiarySettings.isPluginEnabled(7, DiaryPlugin.CONTOUR_3D))
+        assertTrue(DiarySettings.isPluginEnabled(7, DiaryPlugin.WASHI_TAPE))
     }
 
     @Test
@@ -1242,5 +1249,109 @@ class DiaryCoreTests {
         val (clampedUp, hitTop) = upSpec.offsetAt(upSpec.durationNanos)
         assertEquals(0f, clampedUp, 0.001f)
         assertTrue(hitTop)
+    }
+
+    @Test
+    fun washiCatalogGeometryPrefsAndItemsJsonRoundTrip() {
+        val jsonText = java.io.File("../assets/washi/catalog.json").let { file ->
+            if (file.exists()) file.readText() else java.io.File("assets/washi/catalog.json").readText()
+        }
+        val catalog = WashiTapeCatalog.fromJson(jsonText)
+        assertEquals(4, catalog.tapes.size)
+        assertEquals(listOf("ocean_wave", "the_wind", "fall_leaves", "lazy_cats"), catalog.tapes.map { it.id })
+        assertTrue(catalog.find("ocean_wave")!!.hasTransparency)
+        assertTrue(catalog.find("the_wind")!!.hasTransparency)
+        assertFalse(catalog.find("fall_leaves")!!.hasTransparency)
+        assertTrue(catalog.find("lazy_cats")!!.hasTransparency)
+
+        // Snap angle near horizontal/vertical while leaving diagonals free.
+        assertEquals(0f, WashiTapeGeometry.snapAngleDegrees(2.5f), 0.001f)
+        assertEquals(90f, WashiTapeGeometry.snapAngleDegrees(91.8f), 0.001f)
+        assertEquals(180f, WashiTapeGeometry.snapAngleDegrees(-178.5f), 0.001f)
+        assertEquals(33f, WashiTapeGeometry.snapAngleDegrees(33f), 0.001f)
+
+        // Drag placement keeps left edge aligned near startX when snapped horizontal.
+        val snapped = WashiTapeGeometry.placementFromDrag(
+            startX = 100f,
+            startY = 200f,
+            endX = 300f,
+            endY = 204f,
+            thicknessPx = 40f,
+            minLengthPx = 28f,
+        )
+        assertEquals(0f, snapped.rotationDeg, 0.001f)
+        assertEquals(100f, snapped.x, 0.2f)
+        assertEquals(180f, snapped.y, 0.2f)
+        assertTrue(snapped.width >= 200f)
+        assertEquals(40f, snapped.height, 0.001f)
+
+        // Deterministic torn deckle offsets stay within [0f, amp].
+        val offA = WashiTapeGeometry.tornEdgeOffsets(seed = 42L, sampleCount = 10, amplitudePx = 8f)
+        val offB = WashiTapeGeometry.tornEdgeOffsets(seed = 42L, sampleCount = 10, amplitudePx = 8f)
+        assertArrayEquals(offA, offB, 0.0f)
+        assertTrue(offA.all { it in 0f..8f })
+
+        // WashiTapePrefs clamps width and round-trips edge/roll choice.
+        val map = mutableMapOf<String, Any>()
+        val store = object : KeyValueStore {
+            override fun getString(key: String) = map[key] as? String
+            override fun putString(key: String, value: String) { map[key] = value }
+            override fun getFloat(key: String) = map[key] as? Float
+            override fun putFloat(key: String, value: Float) { map[key] = value }
+            override fun getInt(key: String) = map[key] as? Int
+            override fun putInt(key: String, value: Int) { map[key] = value }
+        }
+        val prefs = WashiTapePrefs(store)
+        prefs.selectedTapeId = "lazy_cats"
+        prefs.widthDp = 120f
+        prefs.edgeStyle = WashiEdgeStyle.CLEAN
+        assertEquals("lazy_cats", prefs.selectedTapeId)
+        assertEquals(WashiTapePrefs.MAX_WIDTH_DP, prefs.widthDp, 0.001f)
+        assertEquals(WashiEdgeStyle.CLEAN, prefs.edgeStyle)
+
+        // PaperItemsStore JSON round-trip preserves WASHI_TAPE and edge style in durationMs.
+        val item = PaperItem(
+            id = "washi-1",
+            kind = PaperItemKind.WASHI_TAPE,
+            ref = "fall_leaves",
+            label = "Fall's Leaves",
+            durationMs = WashiEdgeStyle.CLEAN.wireCode,
+            x = 40f,
+            y = 120f,
+            width = 320f,
+            height = 48f,
+            rotation = -12.5f,
+        )
+        val decoded = PaperItemsStore.decodeItemsJson(PaperItemsStore.encodeItemsJson(listOf(item)))
+        assertEquals(1, decoded.size)
+        assertEquals(item, decoded.first())
+
+        assertEquals(28f, WashiTapePrefs.MIN_PULL_LENGTH_DP, 0.001f)
+        assertEquals("washi-1".hashCode().toLong(), WashiTapeGeometry.edgeSeed("washi-1"))
+        val previewSeed = WashiTapeGeometry.edgeSeed("washi-1")
+        val committedSeed = WashiTapeGeometry.edgeSeed(item.id)
+        assertEquals(previewSeed, committedSeed)
+        assertEquals(PaperItemRenderer.WASHI_ALPHA, PaperItemRenderer.fillAlpha(false))
+        assertEquals(255, PaperItemRenderer.fillAlpha(true))
+    }
+
+    @Test
+    fun washiCornerResizeKeepsThickness() {
+        val resized = LassoGeometry.resizeRotatedRect(
+            x = 40f,
+            y = 80f,
+            width = 200f,
+            height = 36f,
+            rotationDeg = 0f,
+            dx = 50f,
+            dy = 20f,
+            minWidth = 44f,
+            maxWidth = 400f,
+            lockAspect = false,
+        )
+        assertEquals(250f, resized[2], 0.01f)
+        assertEquals(36f, resized[3], 0.01f)
+        assertEquals(40f, resized[0], 0.01f)
+        assertEquals(80f, resized[1], 0.01f)
     }
 }

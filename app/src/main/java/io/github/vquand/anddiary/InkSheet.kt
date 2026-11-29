@@ -46,6 +46,7 @@ import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import java.time.LocalDate
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -66,6 +67,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     private var toolbarMode = DiarySettings.toolbarMode(context)
     private var pluginsMask = DiarySettings.pluginsMask(context)
     private val brushes = DiaryBrushes(context, density)
+    private val washiPrefs = WashiTapePrefs(context)
     private var entry = InkEntry(context, date, brushes)
     private var itemsStore = PaperItemsStore(context, date)
     private var isSwitchingDate = false
@@ -90,6 +92,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     }
     private val contourButton = ActionChip(context, R.string.contour_button, ToolIconKind.CONTOUR).apply {
         contentDescription = context.getString(R.string.contour_description)
+    }
+    private val washiButton = ActionChip(context, R.string.washi_button, ToolIconKind.WASHI_TAPE).apply {
+        contentDescription = context.getString(R.string.washi_description)
     }
     private val fingerButton = ActionChip(context, R.string.finger_ink, ToolIconKind.FINGER)
     private val undoButton = ActionChip(context, R.string.undo, ToolIconKind.UNDO)
@@ -120,6 +125,22 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         hidePopovers()
         pickMedia(kind)
     }.apply {
+        visibility = GONE
+    }
+    private val washiPopover = WashiTapePopover(
+        context = context,
+        storeProvider = { itemsStore },
+        prefs = washiPrefs,
+        onSelectRoll = {
+            paper.activeTool = DiaryTool.WASHI_TAPE
+            paper.clearSelection()
+            updateToolbar()
+        },
+        onPlaceStrip = { spec ->
+            hidePopovers()
+            paper.placeCenteredWashiStrip(spec)
+        },
+    ).apply {
         visibility = GONE
     }
     private val saveSelectionItem = TextView(context).apply {
@@ -194,6 +215,19 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         contourButton.setOnClickListener {
             openContourEditor(existingItem = null)
         }
+        washiButton.setOnClickListener {
+            if (isSwitchingDate) return@setOnClickListener
+            paper.cancelGesture()
+            if (paper.activeTool != DiaryTool.WASHI_TAPE) {
+                paper.activeTool = DiaryTool.WASHI_TAPE
+                paper.clearSelection()
+                washiPopover.refresh()
+                togglePopover(washiPopover)
+            } else {
+                washiPopover.refresh()
+                togglePopover(washiPopover)
+            }
+        }
 
         fingerButton.setOnClickListener {
             if (isSwitchingDate) return@setOnClickListener
@@ -228,7 +262,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             addView(stickerButton, chipParams(marginEndDp = 6))
             addView(mediaButton, chipParams(marginEndDp = 6))
             addView(hanziButton, chipParams(marginEndDp = 6))
-            addView(contourButton, chipParams(marginEndDp = 10))
+            addView(contourButton, chipParams(marginEndDp = 6))
+            addView(washiButton, chipParams(marginEndDp = 10))
             addView(View(context), LayoutParams(0, 1, 1f))
             addView(fingerButton, chipParams(marginEndDp = 8))
             addView(undoButton, chipParams(marginEndDp = 6))
@@ -257,6 +292,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             addView(
                 mediaPopover,
                 FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+                    setMargins(dp(10), dp(8), dp(10), dp(10))
+                },
+            )
+            addView(
+                washiPopover,
+                FrameLayout.LayoutParams(dp(320), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
                     setMargins(dp(10), dp(8), dp(10), dp(10))
                 },
             )
@@ -297,6 +338,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         }
         popover.applyPalette(palette)
         mediaPopover.applyPalette(palette)
+        washiPopover.applyPalette(palette)
         updateToolbar()
         updateHistoryButtons()
     }
@@ -428,9 +470,13 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
     private fun preloadBrushTexturesAsync() {
         val store = brushes.textureStore
+        val washiStore = itemsStore
         ioExecutor.execute {
             for (spec in BrushBank.all) {
                 spec.textureId?.let { id -> runCatching { store[id] } }
+            }
+            for (spec in washiStore.washiCatalog.tapes) {
+                runCatching { washiStore.loadWashiBitmap(spec.id) }
             }
         }
     }
@@ -895,7 +941,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             PaperItemKind.PHOTO -> "image/*"
             PaperItemKind.VIDEO -> "video/*"
             PaperItemKind.AUDIO -> "audio/*"
-            PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR -> return
+            PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE -> return
         }
         activity.launchMediaPicker(mime) { uri ->
             if (uri != null) importMediaAsync(uri, kind)
@@ -941,9 +987,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             return
         }
         paper.activeTool = tool
-        if (tool != DiaryTool.SELECT) paper.clearSelection()
+        if (tool != DiaryTool.SELECT && tool != DiaryTool.WASHI_TAPE) paper.clearSelection()
         if (popover.visibility == VISIBLE) {
-            if (tool == DiaryTool.SELECT) hidePopovers() else popover.bind(tool)
+            if (tool == DiaryTool.SELECT || tool == DiaryTool.WASHI_TAPE) hidePopovers() else popover.bind(tool)
         } else {
             hidePopovers()
         }
@@ -959,10 +1005,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         paper.cancelGesture()
         popover.visibility = GONE
         mediaPopover.visibility = GONE
+        washiPopover.visibility = GONE
         moreMenu.visibility = GONE
 
         if (target === popover) {
-            if (paper.activeTool == DiaryTool.SELECT) {
+            if (paper.activeTool == DiaryTool.SELECT || paper.activeTool == DiaryTool.WASHI_TAPE) {
                 paper.activeTool = DiaryTool.PEN
                 paper.clearSelection()
             }
@@ -972,7 +1019,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             saveSelectionItem.visibility = if (showExport) VISIBLE else GONE
             moreMenuDivider.visibility = if (showExport) VISIBLE else GONE
         }
-        popoverScrim.visibility = VISIBLE
+        // Washi stays modeless so the page can pull a strip while the roll list is open.
+        popoverScrim.visibility = if (target === washiPopover) GONE else VISIBLE
         target.visibility = VISIBLE
         updateToolbar()
     }
@@ -980,16 +1028,28 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     private fun hidePopovers() {
         val anyOpen = popover.visibility == VISIBLE ||
             mediaPopover.visibility == VISIBLE ||
+            washiPopover.visibility == VISIBLE ||
             moreMenu.visibility == VISIBLE
         if (!anyOpen) return
         popover.visibility = GONE
         mediaPopover.visibility = GONE
+        washiPopover.visibility = GONE
         moreMenu.visibility = GONE
         popoverScrim.visibility = GONE
         updateToolbar()
     }
 
     private fun updateToolbar() {
+        val washiEnabled = DiarySettings.isPluginEnabled(pluginsMask, DiaryPlugin.WASHI_TAPE)
+        if (!washiEnabled && paper.activeTool == DiaryTool.WASHI_TAPE) {
+            paper.activeTool = DiaryTool.PEN
+            if (washiPopover.visibility == VISIBLE) {
+                washiPopover.visibility = GONE
+                if (popover.visibility != VISIBLE && mediaPopover.visibility != VISIBLE && moreMenu.visibility != VISIBLE) {
+                    popoverScrim.visibility = GONE
+                }
+            }
+        }
         val active = paper.activeTool
         penButton.update(selected = active == DiaryTool.PEN, indicatorColor = brushes.penColor, palette = palette, toolbarMode = toolbarMode)
         brushButton.update(selected = active == DiaryTool.BRUSH, indicatorColor = brushes.brushColor, palette = palette, toolbarMode = toolbarMode)
@@ -997,8 +1057,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         bankButton.update(selected = active == DiaryTool.BANK, indicatorColor = brushes.bankColor, palette = palette, toolbarMode = toolbarMode)
         eraserButton.update(selected = active == DiaryTool.ERASER, indicatorColor = palette.muted, palette = palette, toolbarMode = toolbarMode)
         selectButton.update(active = active == DiaryTool.SELECT, enabled = true, palette = palette, toolbarMode = toolbarMode)
-        settingsChip.visibility = if (active == DiaryTool.SELECT) GONE else VISIBLE
-        if (active != DiaryTool.SELECT) {
+        settingsChip.visibility = if (active == DiaryTool.SELECT || active == DiaryTool.WASHI_TAPE) GONE else VISIBLE
+        if (active != DiaryTool.SELECT && active != DiaryTool.WASHI_TAPE) {
             settingsChip.update(
                 tool = active,
                 color = if (active == DiaryTool.ERASER) palette.muted else brushes.colorFor(active),
@@ -1021,6 +1081,15 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         if (contourEnabled) {
             contourButton.update(active = contourDialog?.isShowing == true, enabled = true, palette = palette, toolbarMode = toolbarMode)
         }
+        washiButton.visibility = if (washiEnabled) VISIBLE else GONE
+        if (washiEnabled) {
+            washiButton.update(
+                active = active == DiaryTool.WASHI_TAPE || washiPopover.visibility == VISIBLE,
+                enabled = true,
+                palette = palette,
+                toolbarMode = toolbarMode,
+            )
+        }
         fingerButton.update(active = paper.fingerInk, enabled = true, palette = palette, toolbarMode = toolbarMode)
         moreButton.update(active = moreMenu.visibility == VISIBLE, enabled = true, palette = palette, toolbarMode = toolbarMode)
     }
@@ -1038,6 +1107,19 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
     private data class HistorySnapshot(val strokes: List<Stroke>, val items: List<PaperItem>)
     private data class Drawing(val pointerId: Int, val strokeId: InProgressStrokeId)
+    private data class WashiPulling(
+        val pointerId: Int,
+        val itemId: String,
+        val spec: WashiTapeSpec,
+        val edgeStyle: WashiEdgeStyle,
+        val thicknessPx: Float,
+        val seed: Long,
+        val startX: Float,
+        val startY: Float,
+        var endX: Float,
+        var endY: Float,
+        var dragged: Boolean = false,
+    )
     private data class Scrolling(val pointerId: Int, val downY: Float, val startOffset: Float)
     private data class Erasing(
         val pointerId: Int,
@@ -1197,6 +1279,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private val loadingBitmaps = mutableSetOf<String>()
 
         private var drawing: Drawing? = null
+        private var washiPulling: WashiPulling? = null
         private var erasing: Erasing? = null
         private var scrolling: Scrolling? = null
         private var itemDrag: ItemDrag? = null
@@ -1207,12 +1290,14 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private val preloadWaiters = mutableMapOf<PreloadKey, MutableList<(PreloadedContour) -> Unit>>()
         private val pendingPreloadedContours = mutableMapOf<PreloadKey, PreloadedContour>()
         private val pendingBackgroundCommits = mutableListOf<PendingBackgroundCommit>()
+        private val previewRect = RectF()
         private val hasActiveGesture: Boolean
             get() = contourOrbit != null ||
                 itemDrag != null ||
                 areaDrag != null ||
                 twoFinger != null ||
                 drawing != null ||
+                washiPulling != null ||
                 erasing != null ||
                 lassoing != null ||
                 scrolling != null
@@ -1470,7 +1555,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 (it.kind == PaperItemKind.PHOTO ||
                     it.kind == PaperItemKind.VIDEO ||
                     it.kind == PaperItemKind.STICKER ||
-                    it.kind == PaperItemKind.CONTOUR) &&
+                    it.kind == PaperItemKind.CONTOUR ||
+                    it.kind == PaperItemKind.WASHI_TAPE) &&
                     !store.hasBitmapEntry(it)
             }
             for (item in pending) {
@@ -1606,6 +1692,49 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 return
             }
             addImportedItem(item)
+        }
+
+        fun placeCenteredWashiStrip(spec: WashiTapeSpec) {
+            if (!ensureReadableForInsert()) return
+            val stripW = minOf(maxNewItemWidth(), 220f * density).coerceAtLeast(120f * density)
+            val thickness = washiPrefs.widthDp * density
+            val placement = WashiTapeGeometry.placementCentered(
+                centerX = viewportCenterX(),
+                centerY = viewportCenterY(),
+                lengthPx = stripW,
+                thicknessPx = thickness,
+            )
+            insertWashiStrip(itemsStore.createWashiTape(spec, placement, washiPrefs.edgeStyle))
+        }
+
+        private fun commitWashiStrip(pull: WashiPulling) {
+            if (!readable) return
+            val placement = if (pull.dragged) {
+                WashiTapeGeometry.placementFromDrag(
+                    startX = pull.startX,
+                    startY = pull.startY,
+                    endX = pull.endX,
+                    endY = pull.endY,
+                    thicknessPx = pull.thicknessPx,
+                    minLengthPx = WashiTapePrefs.MIN_PULL_LENGTH_DP * density,
+                )
+            } else {
+                val tapLen = minOf(maxNewItemWidth(), 140f * density).coerceAtLeast(96f * density)
+                WashiTapeGeometry.placementCentered(
+                    centerX = pull.startX,
+                    centerY = pull.startY,
+                    lengthPx = tapLen,
+                    thicknessPx = pull.thicknessPx,
+                )
+            }
+            insertWashiStrip(itemsStore.createWashiTape(pull.spec, placement, pull.edgeStyle, id = pull.itemId))
+        }
+
+        private fun insertWashiStrip(item: PaperItem) {
+            val previous = HistorySnapshot(strokes, items)
+            if (commitChange(previous, strokes, items + keepOnSheet(item))) {
+                invalidate()
+            }
         }
 
         fun cancelPendingHanziPick() {
@@ -1937,6 +2066,38 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 for (item in items) {
                     itemRenderer.drawItem(canvas, item, itemsStore, mediaPlayback.playingAudioId, orbitBitmapFor(item.id), ::requestItemBitmap)
                 }
+                washiPulling?.let { pull ->
+                    val placement = WashiTapeGeometry.placementFromDrag(
+                        startX = pull.startX,
+                        startY = pull.startY,
+                        endX = pull.endX,
+                        endY = pull.endY,
+                        thicknessPx = pull.thicknessPx,
+                        minLengthPx = WashiTapePrefs.MIN_PULL_LENGTH_DP * density,
+                    )
+                    val bmp = itemsStore.cachedWashiBitmap(pull.spec.id)
+                    if (bmp != null) {
+                        val save = canvas.save()
+                        val cx = placement.x + placement.width / 2f
+                        val cy = placement.y + placement.height / 2f
+                        if (placement.rotationDeg != 0f) {
+                            canvas.rotate(placement.rotationDeg, cx, cy)
+                        }
+                        previewRect.set(placement.x, placement.y, placement.x + placement.width, placement.y + placement.height)
+                        PaperItemRenderer.drawWashiStrip(
+                            canvas = canvas,
+                            bounds = previewRect,
+                            bitmap = bmp,
+                            edgeStyle = pull.edgeStyle,
+                            seed = pull.seed,
+                            density = density,
+                            fillAlpha = PaperItemRenderer.fillAlpha(pull.spec.hasTransparency),
+                        )
+                        canvas.restoreToCount(save)
+                    } else {
+                        itemsStore.loadWashiBitmapAsync(pull.spec.id) { invalidate() }
+                    }
+                }
                 for (stroke in strokes) drawVisibleStroke(stroke)
                 singleSelectedItem()?.let {
                     itemRenderer.drawSelectionHandles(
@@ -2000,7 +2161,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             val idx = event.findPointerIndex(pointerId)
                             return idx == -1 || event.getToolType(idx) != MotionEvent.TOOL_TYPE_FINGER
                         }
-                        val penGestureActive = drawing != null || erasing != null || contourOrbit != null ||
+                        val penGestureActive = drawing != null || erasing != null || washiPulling != null || contourOrbit != null ||
                             (itemDrag?.let { isNonFingerPointer(it.pointerId) } == true) ||
                             (areaDrag?.let { isNonFingerPointer(it.pointerId) } == true) ||
                             (lassoing?.let { it.points.size > 1 || isNonFingerPointer(it.pointerId) } == true)
@@ -2027,16 +2188,40 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
                     val fingerAllowed = first && fingerInk && tool == MotionEvent.TOOL_TYPE_FINGER
                     val shouldErase = stylusEraser || (activeTool == DiaryTool.ERASER && (stylus || fingerAllowed))
-                    val shouldDraw = !shouldErase && activeTool != DiaryTool.SELECT && (stylus || fingerAllowed)
+                    val shouldWashi = !shouldErase && activeTool == DiaryTool.WASHI_TAPE && (stylus || fingerAllowed)
+                    val shouldDraw = !shouldErase && !shouldWashi && activeTool != DiaryTool.SELECT && (stylus || fingerAllowed)
 
-                    if (drawing == null && erasing == null && shouldErase) {
+                    if (drawing == null && erasing == null && washiPulling == null && shouldErase) {
                         pendingHistoryAction = null
                         cancelGesture()
                         clearSelection()
                         erasing = Erasing(pointer, paperX, paperY, strokes)
                         eraseSegment(paperX, paperY, paperX, paperY)
                         invalidate()
-                    } else if (drawing == null && erasing == null && shouldDraw) {
+                    } else if (drawing == null && erasing == null && washiPulling == null && shouldWashi) {
+                        val spec = itemsStore.washiCatalog.find(washiPrefs.selectedTapeId)
+                            ?: itemsStore.washiCatalog.defaultSpec()
+                        if (spec != null) {
+                            pendingHistoryAction = null
+                            cancelGesture()
+                            clearSelection()
+                            if (washiPopover.visibility == VISIBLE) hidePopovers()
+                            val itemId = UUID.randomUUID().toString()
+                            washiPulling = WashiPulling(
+                                pointerId = pointer,
+                                itemId = itemId,
+                                spec = spec,
+                                edgeStyle = washiPrefs.edgeStyle,
+                                thicknessPx = washiPrefs.widthDp * density,
+                                seed = WashiTapeGeometry.edgeSeed(itemId),
+                                startX = paperX,
+                                startY = paperY,
+                                endX = paperX,
+                                endY = paperY,
+                            )
+                            invalidate()
+                        }
+                    } else if (drawing == null && erasing == null && washiPulling == null && shouldDraw) {
                         pendingHistoryAction = null
                         cancelGesture()
                         requestUnbufferedDispatch(event)
@@ -2224,6 +2409,19 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             invalidate()
                         }
                     }
+                    washiPulling?.let { pull ->
+                        val pointerIndex = event.findPointerIndex(pull.pointerId)
+                        if (pointerIndex != -1) {
+                            val cx = event.getX(pointerIndex)
+                            val cy = event.getY(pointerIndex) + offset
+                            pull.endX = cx
+                            pull.endY = cy
+                            if (!pull.dragged && hypot((cx - pull.startX).toDouble(), (cy - pull.startY).toDouble()) >= 12f * density) {
+                                pull.dragged = true
+                            }
+                            invalidate()
+                        }
+                    }
                     scrolling?.let { scroll ->
                         velocityTracker?.addMovement(event)
                         lastScrollMoveEventTimeMs = event.eventTime
@@ -2337,6 +2535,14 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             ink.finishStroke(event, pointer, stroke.strokeId)
                         }
                     }
+                    washiPulling?.takeIf { it.pointerId == pointer }?.let { pull ->
+                        washiPulling = null
+                        if (!canceled) {
+                            commitWashiStrip(pull)
+                        } else {
+                            invalidate()
+                        }
+                    }
                     erasing?.takeIf { it.pointerId == pointer }?.let { active ->
                         erasing = null
                         if (canceled) {
@@ -2407,6 +2613,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             itemDrag = null
             areaDrag = null
             lassoing = null
+            washiPulling = null
             scrolling = null
             recycleVelocityTracker()
             stopFling()
@@ -2536,7 +2743,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 val itemScale = if (item.kind == PaperItemKind.AUDIO) 1f else clampedScale
                 val newW = (item.width * itemScale).coerceIn(minW, maxItemW)
                 val ratio = if (item.width > 0f) newW / item.width else 1f
-                val newH = (item.height * ratio).coerceAtLeast(24f * density)
+                val newH = if (item.kind == PaperItemKind.WASHI_TAPE) {
+                    item.height
+                } else {
+                    (item.height * ratio).coerceAtLeast(24f * density)
+                }
                 val newRot = if (item.kind == PaperItemKind.CONTOUR) {
                     item.rotation
                 } else {
@@ -2904,6 +3115,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         dy = dy,
                         minWidth = minW,
                         maxWidth = maxW,
+                        lockAspect = base.kind != PaperItemKind.WASHI_TAPE,
                     )
                     keepOnSheet(base.copy(x = resized[0], y = resized[1], width = resized[2], height = resized[3]))
                 }
@@ -2928,6 +3140,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
             drawing?.let { ink.cancelStroke(it.strokeId) }
             drawing = null
+            if (washiPulling != null) {
+                washiPulling = null
+                invalidate()
+            }
             erasing?.let {
                 strokes = it.preEraseStrokes
                 invalidate()

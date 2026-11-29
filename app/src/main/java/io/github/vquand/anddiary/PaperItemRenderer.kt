@@ -1,11 +1,14 @@
 package io.github.vquand.anddiary
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 
 internal class PaperItemRenderer(
     private val density: Float,
@@ -74,6 +77,18 @@ internal class PaperItemRenderer(
     private val sealRect = RectF()
     private val clipPath = Path()
     private val trianglePath = Path()
+    private val washiPath = Path()
+    private val washiMatrix = Matrix()
+    private val washiPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        style = Paint.Style.FILL
+        alpha = WASHI_ALPHA
+    }
+    private val washiEdgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x22302e29
+        style = Paint.Style.STROKE
+        strokeWidth = 0.7f * density
+    }
+    private val washiShaders = java.util.WeakHashMap<Bitmap, BitmapShader>()
 
     fun drawItem(
         canvas: Canvas,
@@ -197,9 +212,105 @@ internal class PaperItemRenderer(
                     canvas.drawRoundRect(rect, corner, corner, cardStroke)
                 }
             }
+
+            PaperItemKind.WASHI_TAPE -> {
+                val bmp = itemsStore.cachedBitmap(item)
+                val edgeStyle = WashiEdgeStyle.fromDurationMs(item.durationMs)
+                val transparent = itemsStore.washiCatalog.find(item.ref)?.hasTransparency == true
+                if (bmp != null) {
+                    drawWashiStrip(
+                        canvas = canvas,
+                        bounds = rect,
+                        bitmap = bmp,
+                        edgeStyle = edgeStyle,
+                        seed = WashiTapeGeometry.edgeSeed(item.id),
+                        density = density,
+                        outPath = washiPath,
+                        shaderPaint = washiPaint,
+                        edgePaint = washiEdgeStroke,
+                        matrix = washiMatrix,
+                        shader = shaderForBitmap(bmp),
+                        fillAlpha = fillAlpha(transparent),
+                    )
+                } else {
+                    if (!itemsStore.hasBitmapEntry(item)) requestBitmap(item, itemsStore)
+                    cardFill.color = (0x55 shl 24) or (paperPalette.wash and 0x00ffffff)
+                    canvas.drawRect(rect, cardFill)
+                    canvas.drawRect(rect, washiEdgeStroke)
+                }
+            }
         }
         if (rotated) {
             canvas.restoreToCount(saveCount)
+        }
+    }
+
+    private fun shaderForBitmap(bitmap: Bitmap): BitmapShader =
+        washiShaders[bitmap] ?: BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP).also {
+            washiShaders[bitmap] = it
+        }
+
+    companion object {
+        const val WASHI_ALPHA = 238
+
+        fun fillAlpha(hasTransparency: Boolean): Int = if (hasTransparency) 255 else WASHI_ALPHA
+
+        fun drawWashiStrip(
+            canvas: Canvas,
+            bounds: RectF,
+            bitmap: Bitmap,
+            edgeStyle: WashiEdgeStyle,
+            seed: Long,
+            density: Float,
+            outPath: Path = Path(),
+            shaderPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                style = Paint.Style.FILL
+                alpha = WASHI_ALPHA
+            },
+            edgePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x22302e29
+                style = Paint.Style.STROKE
+                strokeWidth = 0.7f * density
+            },
+            matrix: Matrix = Matrix(),
+            shader: BitmapShader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP),
+            fillAlpha: Int = WASHI_ALPHA,
+        ) {
+            val w = bounds.width()
+            val h = bounds.height()
+            if (w <= 0f || h <= 0f || bitmap.width <= 0 || bitmap.height <= 0) return
+
+            val scale = (h / bitmap.height.toFloat()).coerceAtLeast(1e-4f)
+            matrix.setScale(scale, scale)
+            matrix.postTranslate(bounds.left, bounds.top)
+            shader.setLocalMatrix(matrix)
+            shaderPaint.shader = shader
+            shaderPaint.alpha = fillAlpha
+
+            outPath.reset()
+            if (edgeStyle == WashiEdgeStyle.CLEAN || w < 10f * density) {
+                outPath.addRect(bounds, Path.Direction.CW)
+            } else {
+                val deckleAmp = minOf(4.5f * density, h * 0.14f, w * 0.18f)
+                val samples = WashiTapeGeometry.recommendedTornSamples(h)
+                val leftOffsets = WashiTapeGeometry.tornEdgeOffsets(seed, samples, deckleAmp)
+                val rightOffsets = WashiTapeGeometry.tornEdgeOffsets(seed xor -7046029254386353131L, samples, deckleAmp)
+
+                outPath.moveTo(bounds.left + leftOffsets[0], bounds.top)
+                outPath.lineTo(bounds.right - rightOffsets[0], bounds.top)
+                for (i in 1 until samples) {
+                    val y = bounds.top + h * (i.toFloat() / (samples - 1))
+                    outPath.lineTo(bounds.right - rightOffsets[i], y)
+                }
+                for (i in samples - 1 downTo 0) {
+                    val y = bounds.top + h * (i.toFloat() / (samples - 1))
+                    outPath.lineTo(bounds.left + leftOffsets[i], y)
+                }
+                outPath.close()
+            }
+
+            canvas.drawPath(outPath, shaderPaint)
+            canvas.drawPath(outPath, edgePaint)
         }
     }
 

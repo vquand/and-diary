@@ -251,6 +251,7 @@ internal class ToolboxPopover(
                 DiaryTool.BANK -> brushes.bankBrush.nameRes
                 DiaryTool.ERASER -> R.string.eraser
                 DiaryTool.SELECT -> R.string.select
+                DiaryTool.WASHI_TAPE -> R.string.washi_title
             },
         )
         bankSettingsButton.visibility = if (tool == DiaryTool.BANK) VISIBLE else GONE

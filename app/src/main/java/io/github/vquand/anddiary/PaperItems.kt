@@ -36,6 +36,7 @@ internal enum class PaperItemKind(val wire: String) {
     AUDIO("audio"),
     HANZI("hanzi"),
     CONTOUR("contour"),
+    WASHI_TAPE("washi_tape"),
     ;
 
     companion object {
@@ -212,6 +213,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
     private val failedMedia = mutableSetOf<String>()
     val catalog: StickerCatalog by lazy { loadCatalog(context) }
     val hanziCatalog: HanziCatalog by lazy { loadHanziCatalog(context) }
+    val washiCatalog: WashiTapeCatalog by lazy { loadWashiCatalog(context) }
 
     fun scanOtherDaysHanziHistory(): HanziHistory =
         HanziWordSelector.scanOtherDaysHistory(File(context.filesDir, "entries"), date)
@@ -297,6 +299,24 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
             height = height,
         )
     }
+
+    fun createWashiTape(
+        spec: WashiTapeSpec,
+        placement: WashiTapeGeometry.StripPlacement,
+        edgeStyle: WashiEdgeStyle,
+        id: String = UUID.randomUUID().toString(),
+    ): PaperItem = PaperItem(
+        id = id,
+        kind = PaperItemKind.WASHI_TAPE,
+        ref = spec.id,
+        label = spec.label,
+        durationMs = edgeStyle.wireCode,
+        x = placement.x,
+        y = placement.y,
+        width = placement.width,
+        height = placement.height,
+        rotation = placement.rotationDeg,
+    )
 
     fun createContour(
         document: ContourDocument,
@@ -403,6 +423,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
                 PaperItemKind.STICKER -> "Sticker"
                 PaperItemKind.HANZI -> "Hanzi"
                 PaperItemKind.CONTOUR -> "Contour"
+                PaperItemKind.WASHI_TAPE -> "Washi Tape"
             }
 
             var durationMs = 0L
@@ -459,7 +480,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
                     targetHeight = 58f * density
                 }
 
-                PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR -> {
+                PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE -> {
                     targetWidth = 76f * density
                     targetHeight = 76f * density
                 }
@@ -496,6 +517,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
     fun cachedBitmap(item: PaperItem): Bitmap? {
         if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI) return null
         if (item.kind == PaperItemKind.STICKER) return cachedStickerBitmap(item.ref)
+        if (item.kind == PaperItemKind.WASHI_TAPE) return cachedWashiBitmap(item.ref)
         return mediaBitmaps.get(mediaBitmapKey(item))
     }
 
@@ -504,6 +526,9 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
         if (item.kind == PaperItemKind.STICKER) {
             return stickerBitmaps.get(item.ref) != null || synchronized(failedStickers) { item.ref in failedStickers }
         }
+        if (item.kind == PaperItemKind.WASHI_TAPE) {
+            return washiBitmaps.get(item.ref) != null || synchronized(failedWashi) { item.ref in failedWashi }
+        }
         val key = mediaBitmapKey(item)
         return mediaBitmaps.get(key) != null || synchronized(failedMedia) { key in failedMedia }
     }
@@ -511,6 +536,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
     fun loadBitmap(item: PaperItem): Bitmap? {
         if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI) return null
         if (item.kind == PaperItemKind.STICKER) return loadStickerBitmap(item.ref)
+        if (item.kind == PaperItemKind.WASHI_TAPE) return loadWashiBitmap(item.ref)
         val key = mediaBitmapKey(item)
         mediaBitmaps.get(key)?.let { return it }
         if (synchronized(failedMedia) { key in failedMedia }) return null
@@ -525,6 +551,35 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
             mediaBitmaps.put(key, decoded)
         } else {
             synchronized(failedMedia) { failedMedia.add(key) }
+        }
+        return decoded
+    }
+
+    fun cachedWashiBitmap(tapeId: String): Bitmap? =
+        washiBitmaps.get(tapeId)
+
+    fun loadWashiBitmapAsync(tapeId: String, onLoaded: (Bitmap?) -> Unit) {
+        washiBitmaps.get(tapeId)?.let { cached ->
+            onLoaded(cached)
+            return
+        }
+        stickerExecutor.execute {
+            val bitmap = loadWashiBitmap(tapeId)
+            mainHandler.post { onLoaded(bitmap) }
+        }
+    }
+
+    fun loadWashiBitmap(tapeId: String): Bitmap? {
+        washiBitmaps.get(tapeId)?.let { return it }
+        if (synchronized(failedWashi) { tapeId in failedWashi }) return null
+        val file = washiCatalog.find(tapeId)?.file ?: "$tapeId.webp"
+        val decoded = runCatching {
+            context.assets.open("washi/$file").use(BitmapFactory::decodeStream)
+        }.getOrNull()
+        if (decoded != null) {
+            washiBitmaps.put(tapeId, decoded)
+        } else {
+            synchronized(failedWashi) { failedWashi.add(tapeId) }
         }
         return decoded
     }
@@ -682,16 +737,24 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
 
         @Volatile
         private var cachedHanzi: HanziCatalog? = null
+
+        @Volatile
+        private var cachedWashiCatalog: WashiTapeCatalog? = null
         private val catalogLock = Any()
         private val hanziCatalogLock = Any()
+        private val washiCatalogLock = Any()
         private val mediaBitmaps = object : LruCache<String, Bitmap>(mediaCacheBytes()) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
         }
         private val stickerBitmaps = object : LruCache<String, Bitmap>(stickerCacheBytes()) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
         }
+        private val washiBitmaps = object : LruCache<String, Bitmap>(washiCacheBytes()) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        }
         // Tracks ids whose decode failed (null result). LruCache cannot store null values.
         private val failedStickers = mutableSetOf<String>()
+        private val failedWashi = mutableSetOf<String>()
         private val sheetLock = Any()
         private val stickerExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "DiaryStickerIO").apply { isDaemon = true }
@@ -703,6 +766,9 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
 
         private fun stickerCacheBytes(): Int =
             (Runtime.getRuntime().maxMemory() / 12).coerceIn(8L shl 20, 64L shl 20).toInt()
+
+        private fun washiCacheBytes(): Int =
+            (Runtime.getRuntime().maxMemory() / 16).coerceIn(6L shl 20, 24L shl 20).toInt()
 
         /** Rotation in degrees (clockwise) applied first, then an optional horizontal flip; null when upright. */
         fun exifTransform(orientation: Int): Pair<Float, Boolean>? = when (orientation) {
@@ -798,6 +864,21 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
                     HanziCatalog(words)
                 }.getOrNull() ?: return HanziCatalog(emptyList())
                 cachedHanzi = parsed
+                return parsed
+            }
+        }
+
+        fun loadWashiCatalog(context: Context): WashiTapeCatalog {
+            cachedWashiCatalog?.let { return it }
+            synchronized(washiCatalogLock) {
+                cachedWashiCatalog?.let { return it }
+                val parsed = runCatching {
+                    val jsonText = context.assets.open("washi/catalog.json")
+                        .bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                    WashiTapeCatalog.fromJson(jsonText)
+                }.getOrNull() ?: return WashiTapeCatalog(emptyList())
+                cachedWashiCatalog = parsed
                 return parsed
             }
         }
