@@ -1285,6 +1285,61 @@ class DiaryCoreTests {
         assertTrue(snapped.width >= 200f)
         assertEquals(40f, snapped.height, 0.001f)
 
+        val longPull = WashiTapeGeometry.placementFromDrag(
+            startX = 10f,
+            startY = 10f,
+            endX = 410f,
+            endY = 10f,
+            thicknessPx = 32f,
+            minLengthPx = 0f,
+        )
+        val shortPull = WashiTapeGeometry.placementFromDrag(
+            startX = 10f,
+            startY = 10f,
+            endX = 90f,
+            endY = 10f,
+            thicknessPx = 32f,
+            minLengthPx = 0f,
+        )
+        assertEquals(400f, longPull.width, 0.2f)
+        assertEquals(80f, shortPull.width, 0.2f)
+        assertTrue(longPull.width > shortPull.width)
+
+        // Right-to-left and up-left pulls stay upright instead of flipping 180 deg.
+        val rtlPull = WashiTapeGeometry.placementFromDrag(
+            startX = 300f,
+            startY = 120f,
+            endX = 100f,
+            endY = 120f,
+            thicknessPx = 32f,
+            minLengthPx = 0f,
+        )
+        assertEquals(0f, rtlPull.rotationDeg, 0.001f)
+        assertEquals(100f, rtlPull.x, 0.2f)
+        assertEquals(200f, rtlPull.width, 0.2f)
+
+        val diagRtlPull = WashiTapeGeometry.placementFromDrag(
+            startX = 300f,
+            startY = 200f,
+            endX = 200f,
+            endY = 100f,
+            thicknessPx = 32f,
+            minLengthPx = 0f,
+        )
+        assertEquals(45f, diagRtlPull.rotationDeg, 0.001f)
+
+        val nearEdge = WashiTapeGeometry.placementFromDrag(
+            startX = 380f,
+            startY = 100f,
+            endX = 480f,
+            endY = 100f,
+            thicknessPx = 32f,
+            minLengthPx = 0f,
+        )
+        val clamped = WashiTapeGeometry.clampToSheet(nearEdge, sheetWidth = 420f, sheetHeight = 800f)
+        assertTrue(clamped.x + clamped.width <= 420f + 0.01f)
+        assertTrue(clamped.x >= 0f)
+
         // Deterministic torn deckle offsets stay within [0f, amp].
         val offA = WashiTapeGeometry.tornEdgeOffsets(seed = 42L, sampleCount = 10, amplitudePx = 8f)
         val offB = WashiTapeGeometry.tornEdgeOffsets(seed = 42L, sampleCount = 10, amplitudePx = 8f)
@@ -1325,8 +1380,8 @@ class DiaryCoreTests {
         val decoded = PaperItemsStore.decodeItemsJson(PaperItemsStore.encodeItemsJson(listOf(item)))
         assertEquals(1, decoded.size)
         assertEquals(item, decoded.first())
+        assertEquals(WashiEdgeStyle.CLEAN, decoded.first().washiEdgeStyle)
 
-        assertEquals(28f, WashiTapePrefs.MIN_PULL_LENGTH_DP, 0.001f)
         assertEquals("washi-1".hashCode().toLong(), WashiTapeGeometry.edgeSeed("washi-1"))
         val previewSeed = WashiTapeGeometry.edgeSeed("washi-1")
         val committedSeed = WashiTapeGeometry.edgeSeed(item.id)

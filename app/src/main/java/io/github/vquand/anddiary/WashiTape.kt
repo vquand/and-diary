@@ -86,7 +86,6 @@ internal class WashiTapePrefs(private val store: KeyValueStore) {
         const val DEFAULT_WIDTH_DP = 34f
         const val MIN_WIDTH_DP = 18f
         const val MAX_WIDTH_DP = 64f
-        const val MIN_PULL_LENGTH_DP = 28f
         val WIDTH_PRESETS_DP = floatArrayOf(24f, 34f, 48f)
 
         private fun prefsStore(context: Context): KeyValueStore {
@@ -130,7 +129,8 @@ internal object WashiTapeGeometry {
 
     /**
      * Computes strip geometry pulled from ([startX], [startY]) to ([endX], [endY]).
-     * The start point stays anchored at the strip's left end while the direction rotates to the end point.
+     * The start point stays anchored at one end while the direction follows the drag,
+     * keeping the pattern upright when pulled right-to-left.
      */
     fun placementFromDrag(
         startX: Float,
@@ -146,32 +146,33 @@ internal object WashiTapeGeometry {
         val rawLength = hypot(dx.toDouble(), dy.toDouble()).toFloat()
         val length = maxOf(rawLength, minLengthPx)
         val rawDeg = if (rawLength > 0.5f) Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat() else 0f
-        val angleDeg = snapAngleDegrees(rawDeg, snapThresholdDeg)
-        val rad = angleDeg * (PI.toFloat() / 180f)
+        val snapDeg = snapAngleDegrees(rawDeg, snapThresholdDeg)
+        val rad = snapDeg * (PI.toFloat() / 180f)
         val midX = startX + cos(rad) * (length / 2f)
         val midY = startY + sin(rad) * (length / 2f)
+        val uprightDeg = if (abs(snapDeg) > 90f) LassoGeometry.normalizeAngle(snapDeg + 180f) else snapDeg
         return StripPlacement(
             x = midX - length / 2f,
             y = midY - thicknessPx / 2f,
             width = length,
             height = thicknessPx,
-            rotationDeg = angleDeg,
+            rotationDeg = uprightDeg,
         )
     }
 
-    /** Centers a horizontal strip of [lengthPx] by [thicknessPx] around ([centerX], [centerY]). */
-    fun placementCentered(
-        centerX: Float,
-        centerY: Float,
-        lengthPx: Float,
-        thicknessPx: Float,
-    ): StripPlacement = StripPlacement(
-        x = centerX - lengthPx / 2f,
-        y = centerY - thicknessPx / 2f,
-        width = lengthPx,
-        height = thicknessPx,
-        rotationDeg = 0f,
-    )
+    /** Clamps a strip placement inside the sheet bounds so preview and committed item match. */
+    fun clampToSheet(placement: StripPlacement, sheetWidth: Float, sheetHeight: Float): StripPlacement {
+        val (clampedX, clampedY) = LassoGeometry.clampRotatedItemToSheet(
+            placement.x,
+            placement.y,
+            placement.width,
+            placement.height,
+            placement.rotationDeg,
+            sheetWidth,
+            sheetHeight,
+        )
+        return placement.copy(x = clampedX, y = clampedY)
+    }
 
     /**
      * Generates deterministic serrated-paper deckle offsets in [0f, amplitudePx] along a tape end.

@@ -88,7 +88,7 @@ internal class PaperItemRenderer(
         style = Paint.Style.STROKE
         strokeWidth = 0.7f * density
     }
-    private val washiShaders = java.util.WeakHashMap<Bitmap, BitmapShader>()
+    private val washiShaders = HashMap<String, Pair<Bitmap, BitmapShader>>()
 
     fun drawItem(
         canvas: Canvas,
@@ -215,7 +215,7 @@ internal class PaperItemRenderer(
 
             PaperItemKind.WASHI_TAPE -> {
                 val bmp = itemsStore.cachedBitmap(item)
-                val edgeStyle = WashiEdgeStyle.fromDurationMs(item.durationMs)
+                val edgeStyle = item.washiEdgeStyle
                 val transparent = itemsStore.washiCatalog.find(item.ref)?.hasTransparency == true
                 if (bmp != null) {
                     drawWashiStrip(
@@ -229,14 +229,12 @@ internal class PaperItemRenderer(
                         shaderPaint = washiPaint,
                         edgePaint = washiEdgeStroke,
                         matrix = washiMatrix,
-                        shader = shaderForBitmap(bmp),
+                        shader = shaderForBitmap(item.ref, bmp),
                         fillAlpha = fillAlpha(transparent),
                     )
                 } else {
                     if (!itemsStore.hasBitmapEntry(item)) requestBitmap(item, itemsStore)
-                    cardFill.color = (0x55 shl 24) or (paperPalette.wash and 0x00ffffff)
-                    canvas.drawRect(rect, cardFill)
-                    canvas.drawRect(rect, washiEdgeStroke)
+                    drawWashiPlaceholder(canvas, rect)
                 }
             }
         }
@@ -245,10 +243,44 @@ internal class PaperItemRenderer(
         }
     }
 
-    private fun shaderForBitmap(bitmap: Bitmap): BitmapShader =
-        washiShaders[bitmap] ?: BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP).also {
-            washiShaders[bitmap] = it
-        }
+    fun drawWashiPreview(
+        canvas: Canvas,
+        bounds: RectF,
+        tapeId: String,
+        bitmap: Bitmap,
+        edgeStyle: WashiEdgeStyle,
+        seed: Long,
+        fillAlpha: Int,
+    ) {
+        drawWashiStrip(
+            canvas = canvas,
+            bounds = bounds,
+            bitmap = bitmap,
+            edgeStyle = edgeStyle,
+            seed = seed,
+            density = density,
+            outPath = washiPath,
+            shaderPaint = washiPaint,
+            edgePaint = washiEdgeStroke,
+            matrix = washiMatrix,
+            shader = shaderForBitmap(tapeId, bitmap),
+            fillAlpha = fillAlpha,
+        )
+    }
+
+    fun drawWashiPlaceholder(canvas: Canvas, bounds: RectF) {
+        cardFill.color = (0x55 shl 24) or (paperPalette.wash and 0x00ffffff)
+        canvas.drawRect(bounds, cardFill)
+        canvas.drawRect(bounds, washiEdgeStroke)
+    }
+
+    private fun shaderForBitmap(tapeId: String, bitmap: Bitmap): BitmapShader {
+        val existing = washiShaders[tapeId]
+        if (existing != null && existing.first === bitmap) return existing.second
+        val created = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP)
+        washiShaders[tapeId] = bitmap to created
+        return created
+    }
 
     companion object {
         const val WASHI_ALPHA = 238
@@ -262,18 +294,11 @@ internal class PaperItemRenderer(
             edgeStyle: WashiEdgeStyle,
             seed: Long,
             density: Float,
-            outPath: Path = Path(),
-            shaderPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                style = Paint.Style.FILL
-                alpha = WASHI_ALPHA
-            },
-            edgePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0x22302e29
-                style = Paint.Style.STROKE
-                strokeWidth = 0.7f * density
-            },
-            matrix: Matrix = Matrix(),
-            shader: BitmapShader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP),
+            outPath: Path,
+            shaderPaint: Paint,
+            edgePaint: Paint,
+            matrix: Matrix,
+            shader: BitmapShader,
             fillAlpha: Int = WASHI_ALPHA,
         ) {
             val w = bounds.width()

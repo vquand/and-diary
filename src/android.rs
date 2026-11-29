@@ -68,6 +68,8 @@ struct Diary {
     hanzi_days: Rc<BTreeSet<NaiveDate>>,
     days_scan_task: Option<Task<()>>,
     pins: Rc<BTreeMap<NaiveDate, Pin>>,
+    pins_version: u64,
+    pins_scan_task: Option<Task<()>>,
     pin_directory: PathBuf,
     pin_picker: Option<(NaiveDate, bool)>,
     settings_path: PathBuf,
@@ -100,7 +102,9 @@ impl Diary {
             hanzi_days: Rc::new(BTreeSet::new()),
             days_scan_task: None,
             directory,
-            pins: Rc::new(pins::load(&pin_directory)),
+            pins: Rc::new(BTreeMap::new()),
+            pins_version: 0,
+            pins_scan_task: None,
             pin_directory,
             pin_picker: None,
             settings_path,
@@ -109,7 +113,27 @@ impl Diary {
             today,
         };
         diary.refresh_days(cx);
+        diary.refresh_pins(cx);
         diary
+    }
+
+    fn refresh_pins(&mut self, cx: &mut Context<Self>) {
+        let pin_directory = self.pin_directory.clone();
+        let start_version = self.pins_version;
+        self.pins_scan_task = Some(cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { pins::load(&pin_directory) })
+                .await;
+            let _ = this.update(cx, |diary, cx| {
+                if diary.pins_version != start_version {
+                    diary.refresh_pins(cx);
+                    return;
+                }
+                diary.pins = Rc::new(loaded);
+                cx.notify();
+            });
+        }));
     }
 
     fn refresh_days(&mut self, cx: &mut Context<Self>) {
@@ -233,6 +257,7 @@ impl Diary {
             } else {
                 pins.remove(&date);
             }
+            self.pins_version += 1;
         }
         self.pin_picker = None;
         cx.notify();

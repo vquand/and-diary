@@ -137,6 +137,10 @@ internal data class PaperItem(
     val kind: PaperItemKind,
     val ref: String,
     val label: String,
+    /**
+     * Media duration in ms for video/audio; overloaded as stroke count for hanzi/contour
+     * and as [WashiEdgeStyle.wireCode] for [PaperItemKind.WASHI_TAPE].
+     */
     val durationMs: Long,
     val x: Float,
     val y: Float,
@@ -145,6 +149,9 @@ internal data class PaperItem(
     val score: Int = 0,
     val rotation: Float = 0f,
 )
+
+internal val PaperItem.washiEdgeStyle: WashiEdgeStyle
+    get() = WashiEdgeStyle.fromDurationMs(durationMs)
 
 internal data class StickerPack(
     val id: String,
@@ -563,25 +570,57 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
             onLoaded(cached)
             return
         }
+        if (synchronized(failedWashi) { tapeId in failedWashi }) {
+            onLoaded(null)
+            return
+        }
+        var cachedImmediate: Bitmap? = null
+        val shouldStart = synchronized(washiLoadLock) {
+            val cached = washiBitmaps.get(tapeId)
+            if (cached != null) {
+                cachedImmediate = cached
+                false
+            } else {
+                val list = washiWaiters[tapeId]
+                if (list != null) {
+                    list.add(onLoaded)
+                    false
+                } else {
+                    washiWaiters[tapeId] = mutableListOf(onLoaded)
+                    true
+                }
+            }
+        }
+        cachedImmediate?.let {
+            onLoaded(it)
+            return
+        }
+        if (!shouldStart) return
         stickerExecutor.execute {
             val bitmap = loadWashiBitmap(tapeId)
-            mainHandler.post { onLoaded(bitmap) }
+            mainHandler.post {
+                val waiters = synchronized(washiLoadLock) { washiWaiters.remove(tapeId) }.orEmpty()
+                for (cb in waiters) cb(bitmap)
+            }
         }
     }
 
     fun loadWashiBitmap(tapeId: String): Bitmap? {
         washiBitmaps.get(tapeId)?.let { return it }
-        if (synchronized(failedWashi) { tapeId in failedWashi }) return null
-        val file = washiCatalog.find(tapeId)?.file ?: "$tapeId.webp"
-        val decoded = runCatching {
-            context.assets.open("washi/$file").use(BitmapFactory::decodeStream)
-        }.getOrNull()
-        if (decoded != null) {
-            washiBitmaps.put(tapeId, decoded)
-        } else {
-            synchronized(failedWashi) { failedWashi.add(tapeId) }
+        synchronized(washiDecodeLock) {
+            washiBitmaps.get(tapeId)?.let { return it }
+            if (synchronized(failedWashi) { tapeId in failedWashi }) return null
+            val file = washiCatalog.find(tapeId)?.file ?: "$tapeId.webp"
+            val decoded = runCatching {
+                context.assets.open("washi/$file").use(BitmapFactory::decodeStream)
+            }.getOrNull()
+            if (decoded != null) {
+                washiBitmaps.put(tapeId, decoded)
+            } else {
+                synchronized(failedWashi) { failedWashi.add(tapeId) }
+            }
+            return decoded
         }
-        return decoded
     }
 
     fun cachedStickerBitmap(stickerId: String): Bitmap? =
@@ -664,7 +703,18 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
             if (Build.VERSION.SDK_INT >= 27) {
                 retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxDim, maxDim)
             } else {
-                retriever.getFrameAtTime(0L)
+                val frame = retriever.getFrameAtTime(0L) ?: return null
+                val largest = max(frame.width, frame.height)
+                if (largest <= maxDim || largest <= 0) {
+                    frame
+                } else {
+                    val scale = maxDim.toFloat() / largest.toFloat()
+                    val targetW = (frame.width * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (frame.height * scale).roundToInt().coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(frame, targetW, targetH, true)
+                    if (scaled !== frame) frame.recycle()
+                    scaled
+                }
             }
         } catch (_: Exception) {
             null
@@ -755,6 +805,9 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
         // Tracks ids whose decode failed (null result). LruCache cannot store null values.
         private val failedStickers = mutableSetOf<String>()
         private val failedWashi = mutableSetOf<String>()
+        private val washiLoadLock = Any()
+        private val washiDecodeLock = Any()
+        private val washiWaiters = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
         private val sheetLock = Any()
         private val stickerExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "DiaryStickerIO").apply { isDaemon = true }

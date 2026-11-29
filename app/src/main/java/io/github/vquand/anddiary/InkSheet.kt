@@ -132,13 +132,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         storeProvider = { itemsStore },
         prefs = washiPrefs,
         onSelectRoll = {
+            hidePopovers()
             paper.activeTool = DiaryTool.WASHI_TAPE
             paper.clearSelection()
             updateToolbar()
-        },
-        onPlaceStrip = { spec ->
-            hidePopovers()
-            paper.placeCenteredWashiStrip(spec)
         },
     ).apply {
         visibility = GONE
@@ -218,14 +215,14 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         washiButton.setOnClickListener {
             if (isSwitchingDate) return@setOnClickListener
             paper.cancelGesture()
-            if (paper.activeTool != DiaryTool.WASHI_TAPE) {
-                paper.activeTool = DiaryTool.WASHI_TAPE
-                paper.clearSelection()
+            if (paper.activeTool == DiaryTool.WASHI_TAPE) {
                 washiPopover.refresh()
                 togglePopover(washiPopover)
             } else {
-                washiPopover.refresh()
-                togglePopover(washiPopover)
+                paper.activeTool = DiaryTool.WASHI_TAPE
+                paper.clearSelection()
+                hidePopovers()
+                updateToolbar()
             }
         }
 
@@ -339,6 +336,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         popover.applyPalette(palette)
         mediaPopover.applyPalette(palette)
         washiPopover.applyPalette(palette)
+        val washiEnabled = DiarySettings.isPluginEnabled(pluginsMask, DiaryPlugin.WASHI_TAPE)
+        if (washiEnabled) preloadWashiTexturesAsync()
         updateToolbar()
         updateHistoryButtons()
     }
@@ -471,10 +470,22 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     private fun preloadBrushTexturesAsync() {
         val store = brushes.textureStore
         val washiStore = itemsStore
+        val preloadWashi = DiarySettings.isPluginEnabled(pluginsMask, DiaryPlugin.WASHI_TAPE)
         ioExecutor.execute {
             for (spec in BrushBank.all) {
                 spec.textureId?.let { id -> runCatching { store[id] } }
             }
+            if (preloadWashi) {
+                for (spec in washiStore.washiCatalog.tapes) {
+                    runCatching { washiStore.loadWashiBitmap(spec.id) }
+                }
+            }
+        }
+    }
+
+    private fun preloadWashiTexturesAsync() {
+        val washiStore = itemsStore
+        ioExecutor.execute {
             for (spec in washiStore.washiCatalog.tapes) {
                 runCatching { washiStore.loadWashiBitmap(spec.id) }
             }
@@ -1019,7 +1030,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             saveSelectionItem.visibility = if (showExport) VISIBLE else GONE
             moreMenuDivider.visibility = if (showExport) VISIBLE else GONE
         }
-        // Washi stays modeless so the page can pull a strip while the roll list is open.
+        // Leave the scrim off so a pull can start directly on the page while the popover is open; ACTION_DOWN hides it.
         popoverScrim.visibility = if (target === washiPopover) GONE else VISIBLE
         target.visibility = VISIBLE
         updateToolbar()
@@ -1694,39 +1705,24 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             addImportedItem(item)
         }
 
-        fun placeCenteredWashiStrip(spec: WashiTapeSpec) {
-            if (!ensureReadableForInsert()) return
-            val stripW = minOf(maxNewItemWidth(), 220f * density).coerceAtLeast(120f * density)
-            val thickness = washiPrefs.widthDp * density
-            val placement = WashiTapeGeometry.placementCentered(
-                centerX = viewportCenterX(),
-                centerY = viewportCenterY(),
-                lengthPx = stripW,
-                thicknessPx = thickness,
+        private fun pullPlacement(pull: WashiPulling): WashiTapeGeometry.StripPlacement {
+            val raw = WashiTapeGeometry.placementFromDrag(
+                startX = pull.startX,
+                startY = pull.startY,
+                endX = pull.endX,
+                endY = pull.endY,
+                thicknessPx = pull.thicknessPx,
+                minLengthPx = 0f,
             )
-            insertWashiStrip(itemsStore.createWashiTape(spec, placement, washiPrefs.edgeStyle))
+            return WashiTapeGeometry.clampToSheet(raw, width.toFloat(), sheetHeight)
         }
 
         private fun commitWashiStrip(pull: WashiPulling) {
-            if (!readable) return
-            val placement = if (pull.dragged) {
-                WashiTapeGeometry.placementFromDrag(
-                    startX = pull.startX,
-                    startY = pull.startY,
-                    endX = pull.endX,
-                    endY = pull.endY,
-                    thicknessPx = pull.thicknessPx,
-                    minLengthPx = WashiTapePrefs.MIN_PULL_LENGTH_DP * density,
-                )
-            } else {
-                val tapLen = minOf(maxNewItemWidth(), 140f * density).coerceAtLeast(96f * density)
-                WashiTapeGeometry.placementCentered(
-                    centerX = pull.startX,
-                    centerY = pull.startY,
-                    lengthPx = tapLen,
-                    thicknessPx = pull.thicknessPx,
-                )
+            if (!readable || !pull.dragged) {
+                invalidate()
+                return
             }
+            val placement = pullPlacement(pull)
             insertWashiStrip(itemsStore.createWashiTape(pull.spec, placement, pull.edgeStyle, id = pull.itemId))
         }
 
@@ -2032,8 +2028,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 transform.fillMatrix(liveMatrix)
                 val selRestore = canvas.save()
                 canvas.concat(liveMatrix)
+                val hasScale = transform.scale != 1f
                 for (item in items) {
-                    if (item.id in selectedItemIds && (item.kind != PaperItemKind.AUDIO || transform.scale == 1f)) {
+                    val fixedThickness = item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.WASHI_TAPE
+                    if (item.id in selectedItemIds && (!hasScale || !fixedThickness)) {
                         itemRenderer.drawItem(canvas, item, itemsStore, mediaPlayback.playingAudioId, orbitBitmapFor(item.id), ::requestItemBitmap)
                     }
                 }
@@ -2042,23 +2040,42 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         renderer.draw(canvas, strokes[i], identity)
                     }
                 }
-                singleSelectedItem()?.let { itemRenderer.drawSelectionHandles(canvas, it, showCornerHandles = contourOrbit?.itemId != it.id) }
-                    ?: selectionBounds?.let { itemRenderer.drawAreaSelectionHandles(canvas, it, selectionAllowsResize()) }
+                val single = singleSelectedItem()
+                val singleIsFixedThickness = single != null && (single.kind == PaperItemKind.AUDIO || single.kind == PaperItemKind.WASHI_TAPE)
+                if (!hasScale || !singleIsFixedThickness) {
+                    single?.let { itemRenderer.drawSelectionHandles(canvas, it, showCornerHandles = contourOrbit?.itemId != it.id) }
+                        ?: selectionBounds?.let { itemRenderer.drawAreaSelectionHandles(canvas, it, selectionAllowsResize()) }
+                }
                 canvas.restoreToCount(selRestore)
-                // Draw selected AUDIO items without scaling so live preview matches committed size.
-                if (transform.scale != 1f) {
+                // Draw AUDIO (fixed size) and WASHI_TAPE (fixed thickness) without uniform scaling so live preview matches commit.
+                if (hasScale) {
                     val pt = FloatArray(2)
+                    val minW = 44f * density
+                    val maxItemW = (width - 16f * density).coerceAtLeast(minW)
+                    val resizableWidths = items
+                        .filter { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO }
+                        .map { it.width }
+                    val clampedScale = LassoGeometry.clampGroupScale(transform.scale, resizableWidths, minW, maxItemW)
                     for (item in items) {
-                        if (item.id in selectedItemIds && item.kind == PaperItemKind.AUDIO) {
-                            pt[0] = item.x + item.width / 2f
-                            pt[1] = item.y + item.height / 2f
-                            liveMatrix.mapPoints(pt)
-                            val previewItem = item.copy(
-                                x = pt[0] - item.width / 2f,
-                                y = pt[1] - item.height / 2f,
-                                rotation = LassoGeometry.normalizeAngle(item.rotation + transform.rotationDeg),
-                            )
-                            itemRenderer.drawItem(canvas, previewItem, itemsStore, mediaPlayback.playingAudioId, null, ::requestItemBitmap)
+                        if (item.id !in selectedItemIds) continue
+                        if (item.kind != PaperItemKind.AUDIO && item.kind != PaperItemKind.WASHI_TAPE) continue
+                        pt[0] = item.x + item.width / 2f
+                        pt[1] = item.y + item.height / 2f
+                        liveMatrix.mapPoints(pt)
+                        val newW = if (item.kind == PaperItemKind.WASHI_TAPE) {
+                            (item.width * clampedScale).coerceIn(minW, maxItemW)
+                        } else {
+                            item.width
+                        }
+                        val previewItem = item.copy(
+                            x = pt[0] - newW / 2f,
+                            y = pt[1] - item.height / 2f,
+                            width = newW,
+                            rotation = LassoGeometry.normalizeAngle(item.rotation + transform.rotationDeg),
+                        )
+                        itemRenderer.drawItem(canvas, previewItem, itemsStore, mediaPlayback.playingAudioId, null, ::requestItemBitmap)
+                        if (single?.id == item.id) {
+                            itemRenderer.drawSelectionHandles(canvas, previewItem, showCornerHandles = contourOrbit?.itemId != item.id)
                         }
                     }
                 }
@@ -2066,37 +2083,33 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 for (item in items) {
                     itemRenderer.drawItem(canvas, item, itemsStore, mediaPlayback.playingAudioId, orbitBitmapFor(item.id), ::requestItemBitmap)
                 }
-                washiPulling?.let { pull ->
-                    val placement = WashiTapeGeometry.placementFromDrag(
-                        startX = pull.startX,
-                        startY = pull.startY,
-                        endX = pull.endX,
-                        endY = pull.endY,
-                        thicknessPx = pull.thicknessPx,
-                        minLengthPx = WashiTapePrefs.MIN_PULL_LENGTH_DP * density,
-                    )
+                washiPulling?.takeIf { it.dragged }?.let { pull ->
+                    val placement = pullPlacement(pull)
                     val bmp = itemsStore.cachedWashiBitmap(pull.spec.id)
+                    val save = canvas.save()
+                    val cx = placement.x + placement.width / 2f
+                    val cy = placement.y + placement.height / 2f
+                    if (placement.rotationDeg != 0f) {
+                        canvas.rotate(placement.rotationDeg, cx, cy)
+                    }
+                    previewRect.set(placement.x, placement.y, placement.x + placement.width, placement.y + placement.height)
                     if (bmp != null) {
-                        val save = canvas.save()
-                        val cx = placement.x + placement.width / 2f
-                        val cy = placement.y + placement.height / 2f
-                        if (placement.rotationDeg != 0f) {
-                            canvas.rotate(placement.rotationDeg, cx, cy)
-                        }
-                        previewRect.set(placement.x, placement.y, placement.x + placement.width, placement.y + placement.height)
-                        PaperItemRenderer.drawWashiStrip(
+                        itemRenderer.drawWashiPreview(
                             canvas = canvas,
                             bounds = previewRect,
+                            tapeId = pull.spec.id,
                             bitmap = bmp,
                             edgeStyle = pull.edgeStyle,
                             seed = pull.seed,
-                            density = density,
                             fillAlpha = PaperItemRenderer.fillAlpha(pull.spec.hasTransparency),
                         )
-                        canvas.restoreToCount(save)
                     } else {
-                        itemsStore.loadWashiBitmapAsync(pull.spec.id) { invalidate() }
+                        itemRenderer.drawWashiPlaceholder(canvas, previewRect)
+                        itemsStore.loadWashiBitmapAsync(pull.spec.id) { loaded ->
+                            if (loaded != null && washiPulling != null) invalidate()
+                        }
                     }
+                    canvas.restoreToCount(save)
                 }
                 for (stroke in strokes) drawVisibleStroke(stroke)
                 singleSelectedItem()?.let {
@@ -3465,10 +3478,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             // Clear and bump generation + diskRev in ONE critical section so off-sheet writes are discarded
             // and other sheets showing this date reload.
             val cleared = state.lock.withLock {
-                val ok = save(emptyList(), emptyList(), allowUnreadable = true)
+                val ok = saveSync(emptyList(), emptyList(), allowUnreadable = true)
                 if (DayRouting.shouldBumpClearGen(ok)) {
                     state.clearGen.incrementAndGet()
                     state.diskRev.incrementAndGet()
+                    state.inkWriteFailed.set(false)
+                    state.itemsWriteFailed.set(false)
                 }
                 ok
             }
@@ -3539,28 +3554,97 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private fun save(
             nextStrokes: List<Stroke>,
             nextItems: List<PaperItem>,
+            showError: Boolean = true,
+        ): Boolean {
+            if (!readable) return false
+            val capturedEntry = entry
+            val capturedStore = itemsStore
+            val state = DayState.of(capturedEntry.date)
+            val startGen = state.clearGen.get()
+            val prevStrokes = persistedStrokes
+            val prevItems = persistedItems
+            val writeStrokes = nextStrokes !== prevStrokes
+            val writeItems = nextItems !== prevItems
+            persistedStrokes = nextStrokes
+            persistedItems = nextItems
+            strokes = nextStrokes
+            items = nextItems
+            invalidate()
+
+            if (writeStrokes || writeItems || state.inkWriteFailed.get() || state.itemsWriteFailed.get()) {
+                entryWriteExecutor.execute {
+                    try {
+                        var wrote = false
+                        state.lock.withLock {
+                            if (state.clearGen.get() != startGen) return@execute
+                            val doInk = writeStrokes || state.inkWriteFailed.getAndSet(false)
+                            val doItems = writeItems || state.itemsWriteFailed.getAndSet(false)
+                            if (doInk) {
+                                capturedEntry.write(nextStrokes)
+                            }
+                            if (doItems) {
+                                try {
+                                    capturedStore.write(nextItems)
+                                } catch (error: Exception) {
+                                    if (doInk) {
+                                        runCatching { capturedEntry.write(prevStrokes) }
+                                        state.inkWriteFailed.set(true)
+                                    }
+                                    state.itemsWriteFailed.set(true)
+                                    throw error
+                                }
+                            }
+                            wrote = doInk || doItems
+                        }
+                        if (wrote) {
+                            mainHandler.post { DiaryActivity.notifyDayWritten() }
+                        }
+                    } catch (error: Exception) {
+                        if (state.clearGen.get() == startGen) {
+                            if (writeStrokes) state.inkWriteFailed.set(true)
+                            if (writeItems) state.itemsWriteFailed.set(true)
+                            mainHandler.post {
+                                if (state.clearGen.get() == startGen) {
+                                    showEntryError(R.string.ink_save_failed, error, showToast = showError)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return true
+        }
+
+        private fun saveSync(
+            nextStrokes: List<Stroke>,
+            nextItems: List<PaperItem>,
             allowUnreadable: Boolean = false,
             showError: Boolean = true,
         ): Boolean {
             if (!readable && !allowUnreadable) return false
             val state = DayState.of(entry.date)
             val previousStrokes = persistedStrokes
+            var inkWritten = false
             try {
                 state.lock.withLock {
                     if (allowUnreadable || nextStrokes !== previousStrokes) {
                         entry.write(nextStrokes)
-                        persistedStrokes = nextStrokes
+                        inkWritten = true
                     }
                     if (allowUnreadable || nextItems !== persistedItems) {
                         try {
                             itemsStore.write(nextItems)
                         } catch (error: Exception) {
-                            if (persistedStrokes !== previousStrokes) {
-                                runCatching { entry.write(previousStrokes) }.onSuccess { persistedStrokes = previousStrokes }
+                            if (inkWritten) {
+                                val rolledBack = runCatching { entry.write(previousStrokes) }.isSuccess
+                                if (rolledBack) inkWritten = false
                             }
                             throw error
                         }
                         persistedItems = nextItems
+                    }
+                    if (inkWritten) {
+                        persistedStrokes = nextStrokes
                     }
                 }
                 strokes = nextStrokes
@@ -3568,6 +3652,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 invalidate()
                 return true
             } catch (error: Exception) {
+                if (inkWritten) persistedStrokes = nextStrokes
                 strokes = persistedStrokes
                 items = persistedItems
                 invalidate()
