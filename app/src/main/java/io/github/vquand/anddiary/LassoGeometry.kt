@@ -252,7 +252,8 @@ internal object LassoGeometry {
 
     /**
      * Resizes a rotated rectangle by a screen-space drag delta (dx, dy) on its bottom-right handle,
-     * preserving its aspect ratio and keeping its rotated top-left corner anchored in place.
+     * keeping its rotated top-left corner anchored. When [lockAspect] is true the height follows
+     * the width; when false only the length changes.
      * Returns floatArrayOf(newX, newY, newWidth, newHeight).
      */
     fun resizeRotatedRect(
@@ -265,12 +266,17 @@ internal object LassoGeometry {
         dy: Float,
         minWidth: Float,
         maxWidth: Float,
+        lockAspect: Boolean = true,
     ): FloatArray {
         val aspect = if (width > 0f) height / width else 1f
         val (localDx, _) = rotatePoint(dx, dy, 0f, 0f, -rotationDeg)
         val clampedMax = maxWidth.coerceAtLeast(minWidth)
         val newW = (width + localDx).coerceIn(minWidth, clampedMax)
-        val newH = (newW * aspect).coerceAtLeast(minWidth * aspect)
+        val newH = if (lockAspect) {
+            (newW * aspect).coerceAtLeast(minWidth * aspect)
+        } else {
+            height
+        }
 
         val halfDw = (newW - width) / 2f
         val halfDh = (newH - height) / 2f

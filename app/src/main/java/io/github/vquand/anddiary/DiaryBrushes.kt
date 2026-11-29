@@ -18,6 +18,7 @@ internal enum class DiaryTool {
     BANK,
     ERASER,
     SELECT,
+    WASHI_TAPE,
 }
 
 private class SharedPreferencesKeyValueStore(
@@ -154,14 +155,14 @@ internal class DiaryBrushes(context: Context, private val density: Float) {
         DiaryTool.PEN -> pen
         DiaryTool.BRUSH -> softBrush
         DiaryTool.BANK -> bankBrushActive
-        DiaryTool.ERASER, DiaryTool.SELECT -> pen
+        DiaryTool.ERASER, DiaryTool.SELECT, DiaryTool.WASHI_TAPE -> pen
     }
 
     fun colorFor(tool: DiaryTool): Int = when (tool) {
         DiaryTool.PEN -> penColor
         DiaryTool.BRUSH -> brushColor
         DiaryTool.BANK -> bankColor
-        DiaryTool.ERASER, DiaryTool.SELECT -> 0xff736c60.toInt()
+        DiaryTool.ERASER, DiaryTool.SELECT, DiaryTool.WASHI_TAPE -> 0xff736c60.toInt()
     }
 
     fun setColorFor(tool: DiaryTool, color: Int) {
@@ -169,7 +170,7 @@ internal class DiaryBrushes(context: Context, private val density: Float) {
             DiaryTool.PEN -> penColor = color
             DiaryTool.BRUSH -> brushColor = color
             DiaryTool.BANK -> bankColor = color
-            DiaryTool.ERASER, DiaryTool.SELECT -> Unit
+            DiaryTool.ERASER, DiaryTool.SELECT, DiaryTool.WASHI_TAPE -> Unit
         }
     }
 
@@ -177,7 +178,7 @@ internal class DiaryBrushes(context: Context, private val density: Float) {
         DiaryTool.PEN -> penSizeDp
         DiaryTool.BRUSH -> brushSizeDp
         DiaryTool.BANK -> bankSizeDp
-        DiaryTool.ERASER, DiaryTool.SELECT -> eraserSizeDp
+        DiaryTool.ERASER, DiaryTool.SELECT, DiaryTool.WASHI_TAPE -> eraserSizeDp
     }
 
     fun setSizeDpFor(tool: DiaryTool, sizeDp: Float) {
@@ -186,7 +187,7 @@ internal class DiaryBrushes(context: Context, private val density: Float) {
             DiaryTool.BRUSH -> brushSizeDp = sizeDp
             DiaryTool.BANK -> bankSizeDp = sizeDp
             DiaryTool.ERASER -> eraserSizeDp = sizeDp
-            DiaryTool.SELECT -> Unit
+            DiaryTool.SELECT, DiaryTool.WASHI_TAPE -> Unit
         }
     }
 
@@ -194,14 +195,14 @@ internal class DiaryBrushes(context: Context, private val density: Float) {
         DiaryTool.PEN -> PEN_MIN_DP..PEN_MAX_DP
         DiaryTool.BRUSH -> BRUSH_MIN_DP..BRUSH_MAX_DP
         DiaryTool.BANK -> bankBrush.minSizeDp..bankBrush.maxSizeDp
-        DiaryTool.ERASER, DiaryTool.SELECT -> ERASER_MIN_DP..ERASER_MAX_DP
+        DiaryTool.ERASER, DiaryTool.SELECT, DiaryTool.WASHI_TAPE -> ERASER_MIN_DP..ERASER_MAX_DP
     }
 
     fun sizePresetsFor(tool: DiaryTool): FloatArray = when (tool) {
         DiaryTool.PEN -> PEN_PRESETS_DP
         DiaryTool.BRUSH -> BRUSH_PRESETS_DP
         DiaryTool.BANK -> bankBrush.presetsDp
-        DiaryTool.ERASER, DiaryTool.SELECT -> ERASER_PRESETS_DP
+        DiaryTool.ERASER, DiaryTool.SELECT, DiaryTool.WASHI_TAPE -> ERASER_PRESETS_DP
     }
 
     private fun sizeResponse(source: SourceNode.Source, end: Float, minimum: Float): BrushBehavior =

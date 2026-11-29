@@ -3,6 +3,7 @@ package io.github.vquand.anddiary
 import java.io.File
 import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -12,6 +13,8 @@ internal class DayState private constructor(val date: LocalDate) {
     val lock = ReentrantLock()
     val clearGen = AtomicInteger(0)
     val diskRev = AtomicLong(0)
+    val inkWriteFailed = AtomicBoolean(false)
+    val itemsWriteFailed = AtomicBoolean(false)
 
     private val protectedCounts = HashMap<String, Int>()
 

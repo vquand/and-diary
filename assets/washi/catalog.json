@@ -1,0 +1,32 @@
+{
+  "tapes": [
+    {
+      "id": "ocean_wave",
+      "file": "ocean_wave.webp",
+      "label": "Ocean Wave",
+      "description": "Indigo and seafoam Japanese waves with transparent sky",
+      "hasTransparency": true
+    },
+    {
+      "id": "the_wind",
+      "file": "the_wind.webp",
+      "label": "The Wind",
+      "description": "Airy transparent breeze swirls, drifting petals, and sparkles",
+      "hasTransparency": true
+    },
+    {
+      "id": "fall_leaves",
+      "file": "fall_leaves.webp",
+      "label": "Fall's Leaves",
+      "description": "Warm cream washi paper with momiji maple, ginkgo, and acorns",
+      "hasTransparency": false
+    },
+    {
+      "id": "lazy_cats",
+      "file": "lazy_cats.webp",
+      "label": "Lazy Chubby Cats",
+      "description": "Simple-line chubby napping cats on transparent tape",
+      "hasTransparency": true
+    }
+  ]
+}

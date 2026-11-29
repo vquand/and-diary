@@ -22,6 +22,7 @@ internal enum class ToolIconKind {
     MEDIA,
     HANZI,
     CONTOUR,
+    WASHI_TAPE,
     FINGER,
     UNDO,
     REDO,
@@ -444,6 +445,20 @@ internal class ToolIconView(
                 path.reset()
                 path.moveTo(sx(0.30f), sy(0.58f))
                 path.quadTo(sx(0.56f), sy(0.66f), sx(0.80f), sy(0.56f))
+                canvas.drawPath(path, strokePaint)
+            }
+
+            ToolIconKind.WASHI_TAPE -> {
+                // Tape roll on the left + trailing pulled strip with zig-zag torn right end
+                canvas.drawCircle(sx(0.34f), sy(0.50f), size * 0.24f, strokePaint)
+                canvas.drawCircle(sx(0.34f), sy(0.50f), size * 0.09f, strokePaint)
+                path.reset()
+                path.moveTo(sx(0.34f), sy(0.74f))
+                path.lineTo(sx(0.86f), sy(0.74f))
+                path.lineTo(sx(0.79f), sy(0.64f))
+                path.lineTo(sx(0.88f), sy(0.55f))
+                path.lineTo(sx(0.80f), sy(0.46f))
+                path.lineTo(sx(0.57f), sy(0.46f))
                 canvas.drawPath(path, strokePaint)
             }
 
