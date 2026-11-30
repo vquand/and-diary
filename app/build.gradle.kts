@@ -1,9 +1,20 @@
 import org.gradle.process.ExecOperations
+import java.util.Properties
 import javax.inject.Inject
 
 plugins {
     id("com.android.application") version "9.3.1"
 }
+
+// local.properties (gitignored) holds your Worker URL and token, written by
+// sync-worker/scripts/setup.sh, and your release signing key. Both get baked into your own
+// builds, so never share an APK built here. CI has no local.properties and builds without them.
+val localProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+}
+
+fun quoted(key: String): String =
+    "\"" + localProperties.getProperty(key, "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     namespace = "io.github.vquand.anddiary"
@@ -17,10 +28,29 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         ndk.abiFilters += "arm64-v8a"
+        buildConfigField("String", "SYNC_URL", quoted("diary.sync.url"))
+        buildConfigField("String", "SYNC_TOKEN", quoted("diary.sync.token"))
+    }
+
+    localProperties.getProperty("diary.release.storeFile")?.let { storeFilePath ->
+        signingConfigs.create("release") {
+            storeFile = file(storeFilePath)
+            storePassword = localProperties.getProperty("diary.release.storePassword")
+            keyAlias = localProperties.getProperty("diary.release.keyAlias")
+            keyPassword = localProperties.getProperty("diary.release.storePassword")
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes.getByName("debug") {
         applicationIdSuffix = ".debug"
+    }
+
+    buildTypes.getByName("release") {
+        signingConfig = signingConfigs.findByName("release")
     }
 
     compileOptions {

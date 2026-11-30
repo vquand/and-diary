@@ -1,0 +1,402 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import { handleSyncRequest, type BlobStore, type SqlDb } from "../src/sync.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MIGRATION_SQL = fs.readFileSync(
+  path.join(__dirname, "../migrations/0001_init.sql"),
+  "utf8",
+);
+
+const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+function createSqliteTestHarness() {
+  const rawDb = new DatabaseSync(":memory:");
+  rawDb.exec(MIGRATION_SQL);
+
+  const db: SqlDb = {
+    async get<T>(sql: string, params: readonly unknown[] = []): Promise<T | null> {
+      const row = rawDb.prepare(sql).get(...(params as never[]));
+      return (row as T | undefined) ?? null;
+    },
+    async all<T>(sql: string, params: readonly unknown[] = []): Promise<T[]> {
+      return rawDb.prepare(sql).all(...(params as never[])) as T[];
+    },
+    async run(sql: string, params: readonly unknown[] = []): Promise<number> {
+      return Number(rawDb.prepare(sql).run(...(params as never[])).changes);
+    },
+  };
+
+  const map = new Map<string, { bytes: Uint8Array; contentType?: string }>();
+  const blobs: BlobStore = {
+    async get(key) {
+      const hit = map.get(key);
+      if (!hit) return null;
+      return {
+        body: hit.bytes,
+        size: hit.bytes.byteLength,
+        contentType: hit.contentType,
+      };
+    },
+    async put(key, value, options) {
+      let bytes: Uint8Array;
+      if (value instanceof Uint8Array) {
+        bytes = value;
+      } else {
+        const buf = await new Response(value).arrayBuffer();
+        bytes = new Uint8Array(buf);
+      }
+      // Mirror R2: a put with a mismatched sha256 option throws and stores nothing.
+      if (options?.sha256 && options.sha256 !== sha256Hex(bytes)) {
+        throw new Error("put: The SHA-256 checksum you specified did not match what we received.");
+      }
+      map.set(key, { bytes, contentType: options?.contentType });
+      return { size: bytes.byteLength };
+    },
+    async delete(key) {
+      map.delete(key);
+    },
+  };
+
+  let clock = 1_700_000_000_000;
+  const token = "test-secret-token-value";
+  const call = (req: Request) =>
+    handleSyncRequest(req, {
+      db,
+      blobs,
+      syncToken: token,
+      now: () => ++clock,
+    });
+
+  const rewindClock = (to: number) => {
+    clock = to;
+  };
+
+  return { rawDb, db, map, token, call, rewindClock };
+}
+
+function authHeaders(token: string, extra: Record<string, string> = {}) {
+  return {
+    Authorization: `Bearer ${token}`,
+    ...extra,
+  };
+}
+
+describe("Diary Cloudflare SQLite sync worker", () => {
+  it("rejects missing or invalid bearer tokens and fails closed if unconfigured", async () => {
+    const { call, token } = createSqliteTestHarness();
+
+    const noAuth = await call(new Request("https://sync.example/v1/health"));
+    assert.equal(noAuth.status, 401);
+
+    const badAuth = await call(
+      new Request("https://sync.example/v1/health", {
+        headers: authHeaders("wrong-token"),
+      }),
+    );
+    assert.equal(badAuth.status, 401);
+
+    const ok = await call(
+      new Request("https://sync.example/v1/health", {
+        headers: authHeaders(token),
+      }),
+    );
+    assert.equal(ok.status, 200);
+
+    const unconfigured = await handleSyncRequest(
+      new Request("https://sync.example/v1/health", {
+        headers: authHeaders(token),
+      }),
+      {
+        db: {
+          async get() { return null; },
+          async all() { return []; },
+          async run() { return 0; },
+        },
+        blobs: {
+          async get() { return null; },
+          async put() { return { size: 0 }; },
+          async delete() {},
+        },
+        syncToken: "",
+      },
+    );
+    assert.equal(unconfigured.status, 503);
+  });
+
+  it("syncs days, ink blobs, media, pins, settings, and enforces last-write-wins", async () => {
+    const { call, map, token } = createSqliteTestHarness();
+    const inkBytes = new Uint8Array([0x41, 0x44, 0x49, 0x31, 0, 0, 0, 0]);
+    const inkSha = sha256Hex(inkBytes);
+
+    // 1. Upload .ink blob to R2
+    const putInk = await call(
+      new Request(`https://sync.example/v1/days/2026-11-30/ink?sha256=${inkSha}`, {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "application/octet-stream" }),
+        body: inkBytes,
+      }),
+    );
+    assert.equal(putInk.status, 200);
+    const inkMeta = (await putInk.json()) as { r2Key: string; sizeBytes: number };
+    assert.equal(inkMeta.r2Key, `ink/2026-11-30/${inkSha}.ink`);
+    assert.equal(inkMeta.sizeBytes, inkBytes.byteLength);
+
+    // 2. Commit day record to D1
+    const putDay = await call(
+      new Request("https://sync.example/v1/days/2026-11-30", {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          updatedAt: 2000,
+          deleted: false,
+          inkR2Key: inkMeta.r2Key,
+          inkSha256: inkSha,
+          inkBytes: inkBytes.byteLength,
+          itemsJson: '[{"id":"1","kind":"sticker","ref":"star"}]',
+          itemsSha256: "b".repeat(64),
+        }),
+      }),
+    );
+    assert.equal(putDay.status, 200);
+
+    // 3. Older write gets rejected with 409 conflict
+    const staleDay = await call(
+      new Request("https://sync.example/v1/days/2026-11-30", {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          updatedAt: 1500,
+          deleted: false,
+          itemsJson: "[]",
+        }),
+      }),
+    );
+    assert.equal(staleDay.status, 409);
+
+    // 4. Upload media, pin, and settings
+    const mediaSha = sha256Hex(new Uint8Array([1, 2, 3, 4]));
+    const putMedia = await call(
+      new Request(`https://sync.example/v1/media/2026-11-30/photo.webp?updatedAt=2100&sha256=${mediaSha}`, {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "image/webp" }),
+        body: new Uint8Array([1, 2, 3, 4]),
+      }),
+    );
+    assert.equal(putMedia.status, 200);
+
+    const putPin = await call(
+      new Request("https://sync.example/v1/pins/2026-11-30", {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ updatedAt: 2200, deleted: false, pinCode: 6 }),
+      }),
+    );
+    assert.equal(putPin.status, 200);
+
+    const putSettings = await call(
+      new Request("https://sync.example/v1/settings", {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          updatedAt: 2300,
+          payload: "theme=dark\ntoolbar=icon_only\n",
+        }),
+      }),
+    );
+    assert.equal(putSettings.status, 200);
+
+    // 5. Incremental delta pull from cursor 0 returns all changes
+    const changes1 = await call(
+      new Request("https://sync.example/v1/changes?since=0", {
+        headers: authHeaders(token),
+      }),
+    );
+    assert.equal(changes1.status, 200);
+    const c1 = (await changes1.json()) as {
+      cursor: number;
+      days: Array<{ date: string; inkR2Key: string }>;
+      pins: Array<{ date: string; pinCode: number }>;
+      media: Array<{ filename: string }>;
+      settings: { payload: string } | null;
+    };
+    assert.equal(c1.days.length, 1);
+    assert.equal(c1.pins.length, 1);
+    assert.equal(c1.pins[0].pinCode, 6);
+    assert.equal(c1.media.length, 1);
+    assert.equal(c1.settings?.payload, "theme=dark\ntoolbar=icon_only\n");
+
+    // 6. Download ink & media back
+    const getInk = await call(
+      new Request("https://sync.example/v1/days/2026-11-30/ink", {
+        headers: authHeaders(token),
+      }),
+    );
+    assert.equal(getInk.status, 200);
+    assert.equal(getInk.headers.get("X-Content-Sha256"), inkSha);
+    assert.deepEqual(new Uint8Array(await getInk.arrayBuffer()), inkBytes);
+
+    const getMedia = await call(
+      new Request("https://sync.example/v1/media/2026-11-30/photo.webp", {
+        headers: authHeaders(token),
+      }),
+    );
+    assert.equal(getMedia.status, 200);
+    assert.equal(getMedia.headers.get("X-Content-Sha256"), mediaSha);
+    assert.deepEqual(new Uint8Array(await getMedia.arrayBuffer()), new Uint8Array([1, 2, 3, 4]));
+
+    // 7. Delete day cleans up R2 ink blob and records tombstone after cursor
+    const delDay = await call(
+      new Request("https://sync.example/v1/days/2026-11-30", {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ updatedAt: 3000, deleted: true }),
+      }),
+    );
+    assert.equal(delDay.status, 200);
+    assert.equal(map.has(inkMeta.r2Key), false);
+    assert.equal([...map.keys()].some((k) => k.startsWith("media/2026-11-30/")), false);
+
+    const changes2 = await call(
+      new Request(`https://sync.example/v1/changes?since=${c1.cursor}`, {
+        headers: authHeaders(token),
+      }),
+    );
+    assert.equal(changes2.status, 200);
+    const c2 = (await changes2.json()) as {
+      days: Array<{ date: string; deleted: boolean }>;
+      pins: unknown[];
+      settings: unknown;
+    };
+    assert.equal(c2.days.length, 1);
+    assert.equal(c2.days[0].deleted, true);
+    assert.deepEqual(
+      (c2 as unknown as { media: Array<{ deleted: boolean }> }).media.map((m) => m.deleted),
+      [true],
+    );
+    assert.equal(c2.pins.length, 0);
+    assert.equal(c2.settings, null);
+  });
+
+  it("rejects invalid dates and path traversal filenames", async () => {
+    const { call, token } = createSqliteTestHarness();
+
+    const badDate = await call(
+      new Request("https://sync.example/v1/days/2025-02-29", {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ updatedAt: 100, deleted: true }),
+      }),
+    );
+    assert.equal(badDate.status, 400);
+
+    const badFile = await call(
+      new Request("https://sync.example/v1/media/2026-11-30/..%2Fsecret.txt", {
+        method: "GET",
+        headers: authHeaders(token),
+      }),
+    );
+    assert.equal(badFile.status, 400);
+  });
+
+  it("rejects uploads whose bytes do not match the declared sha256 and keeps the old blob", async () => {
+    const { call, map, token } = createSqliteTestHarness();
+    const good = new Uint8Array([1, 2, 3]);
+    const goodSha = sha256Hex(good);
+    const put = (body: Uint8Array, sha: string) =>
+      call(
+        new Request(`https://sync.example/v1/media/2026-11-30/a.webp?updatedAt=10&sha256=${sha}`, {
+          method: "PUT",
+          headers: authHeaders(token, { "Content-Type": "image/webp" }),
+          body,
+        }),
+      );
+    assert.equal((await put(good, goodSha)).status, 200);
+    await assert.rejects(put(new Uint8Array([9, 9]), goodSha));
+    assert.deepEqual(map.get(`media/2026-11-30/${goodSha}/a.webp`)?.bytes, good);
+
+    const noSha = await call(
+      new Request("https://sync.example/v1/days/2026-11-30/ink", {
+        method: "PUT",
+        headers: authHeaders(token),
+        body: good,
+      }),
+    );
+    assert.equal(noSha.status, 400);
+  });
+
+  it("hands out strictly increasing synced_at across tables and never skips past the cursor", async () => {
+    const { call, token, rewindClock } = createSqliteTestHarness();
+    const putPin = (date: string, updatedAt: number) =>
+      call(
+        new Request(`https://sync.example/v1/pins/${date}`, {
+          method: "PUT",
+          headers: authHeaders(token, { "Content-Type": "application/json" }),
+          body: JSON.stringify({ updatedAt, pinCode: 2 }),
+        }),
+      );
+    const changes = async (since: number) =>
+      (await (
+        await call(new Request(`https://sync.example/v1/changes?since=${since}`, { headers: authHeaders(token) }))
+      ).json()) as { cursor: number; pins: Array<{ date: string; syncedAt: number }> };
+
+    await putPin("2026-01-01", 1);
+    const first = await changes(0);
+    // A write whose wall clock is older than the cursor must still sort after it.
+    rewindClock(0);
+    const backInTime = await call(
+      new Request("https://sync.example/v1/settings", {
+        method: "PUT",
+        headers: authHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ updatedAt: 1, payload: "theme=auto\n" }),
+      }),
+    );
+    const { settings } = (await backInTime.json()) as { settings: { syncedAt: number } };
+    assert.ok(settings.syncedAt > first.cursor);
+    await putPin("2026-01-02", 1);
+    const second = await changes(first.cursor);
+    assert.deepEqual(second.pins.map((p) => p.date), ["2026-01-02"]);
+    assert.ok(second.pins[0].syncedAt > settings.syncedAt);
+  });
+
+  it("returns 400 for malformed percent-escapes", async () => {
+    const { call, token } = createSqliteTestHarness();
+    const res = await call(
+      new Request("https://sync.example/v1/days/%zz", { headers: authHeaders(token) }),
+    );
+    assert.equal(res.status, 400);
+  });
+
+  it("never lets an older concurrent write overwrite a newer one", async () => {
+    const { call, token, rawDb, db } = createSqliteTestHarness();
+    const putDay = (updatedAt: number, itemsJson: string) =>
+      call(
+        new Request("https://sync.example/v1/days/2026-11-30", {
+          method: "PUT",
+          headers: authHeaders(token, { "Content-Type": "application/json" }),
+          body: JSON.stringify({ updatedAt, itemsJson }),
+        }),
+      );
+    assert.equal((await putDay(100, "[\"old\"]")).status, 200);
+    // Device A's newer write lands right after device B's pre-check read, before B's write.
+    const realGet = db.get;
+    db.get = async <T,>(sql: string, params?: readonly unknown[]) => {
+      const row = await realGet.call(db, sql, params);
+      db.get = realGet;
+      rawDb.prepare("UPDATE days SET updated_at = 200, items_json = '[\"new\"]' WHERE date = '2026-11-30'").run();
+      return row as T | null;
+    };
+    const stale = await putDay(150, "[\"stale\"]");
+    assert.equal(stale.status, 409);
+    const row = rawDb.prepare("SELECT updated_at, items_json FROM days WHERE date = '2026-11-30'").get() as {
+      updated_at: number;
+      items_json: string;
+    };
+    assert.deepEqual([row.updated_at, row.items_json], [200, '["new"]']);
+  });
+});

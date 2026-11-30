@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -1408,5 +1409,324 @@ class DiaryCoreTests {
         assertEquals(36f, resized[3], 0.01f)
         assertEquals(40f, resized[0], 0.01f)
         assertEquals(80f, resized[1], 0.01f)
+    }
+
+    @Test
+    fun syncUrlAndFilenameValidationRejectsUnsafeInputs() {
+        assertEquals(
+            "https://and-diary-sync.example.workers.dev",
+            SyncUrlValidator.normalizeAndValidate("  https://and-diary-sync.example.workers.dev/  "),
+        )
+        assertNull(SyncUrlValidator.normalizeAndValidate("http://localhost:8787/"))
+        assertNull(SyncUrlValidator.normalizeAndValidate("http://example.com"))
+        assertNull(SyncUrlValidator.normalizeAndValidate("not-a-url"))
+
+        assertTrue(SyncUrlValidator.isSafeFilename("abc-123.webp"))
+        assertFalse(SyncUrlValidator.isSafeFilename("../secret.txt"))
+        assertFalse(SyncUrlValidator.isSafeFilename("sub/file.webp"))
+        assertFalse(SyncUrlValidator.isSafeFilename("."))
+    }
+
+    @Test
+    fun cloudflareSyncEnginePushesPullsDeletesAndDefersOpenDate() {
+        val dirA = Files.createTempDirectory("diary-sync-a").toFile()
+        val dirB = Files.createTempDirectory("diary-sync-b").toFile()
+        try {
+            var serverSeq = 100L
+            val serverDays = LinkedHashMap<String, RemoteDay>()
+            val serverInk = LinkedHashMap<String, ByteArray>()
+            val serverPins = LinkedHashMap<String, RemotePin>()
+            val serverMedia = LinkedHashMap<String, Pair<RemoteMedia, ByteArray>>()
+            var serverSettings: RemoteSettings? = null
+            var failMediaDownload = false
+
+            val transport = object : SyncTransport {
+                override fun health(credentials: SyncCredentials) = Unit
+
+                override fun fetchChanges(credentials: SyncCredentials, sinceCursor: Long): RemoteChanges {
+                    val days = serverDays.values.filter { it.syncedAt > sinceCursor }.sortedBy { it.syncedAt }
+                    val pins = serverPins.values.filter { it.syncedAt > sinceCursor }.sortedBy { it.syncedAt }
+                    val settings = serverSettings?.takeIf { it.syncedAt > sinceCursor }
+                    return RemoteChanges(maxOf(sinceCursor, serverSeq), days, pins, settings)
+                }
+
+                override fun uploadDayInk(
+                    credentials: SyncCredentials,
+                    date: String,
+                    sha256: String,
+                    file: File,
+                ): String {
+                    val key = "ink/$date/$sha256.ink"
+                    serverInk[key] = file.readBytes()
+                    return key
+                }
+
+                override fun downloadDayInk(
+                    credentials: SyncCredentials,
+                    date: String,
+                    destination: File,
+                ): Boolean {
+                    val day = serverDays[date] ?: return false
+                    val key = day.inkR2Key ?: return false
+                    val bytes = serverInk[key] ?: return false
+                    SyncMetaStore.writeBytesAtomically(destination, bytes)
+                    return true
+                }
+
+                override fun putDay(
+                    credentials: SyncCredentials,
+                    date: String,
+                    updatedAt: Long,
+                    deleted: Boolean,
+                    inkR2Key: String?,
+                    inkSha256: String?,
+                    inkBytes: Long,
+                    itemsJson: String?,
+                    itemsSha256: String?,
+                ): PutResult<RemoteDay> {
+                    val existing = serverDays[date]
+                    if (existing != null && existing.updatedAt > updatedAt) {
+                        return PutResult.Conflict(existing)
+                    }
+                    val row = RemoteDay(
+                        date = date,
+                        updatedAt = updatedAt,
+                        syncedAt = ++serverSeq,
+                        deleted = deleted,
+                        inkR2Key = if (deleted) null else inkR2Key,
+                        inkSha256 = if (deleted) null else inkSha256,
+                        itemsJson = if (deleted) null else itemsJson,
+                        itemsSha256 = if (deleted) null else itemsSha256,
+                    )
+                    serverDays[date] = row
+                    if (deleted) serverMedia.keys.removeAll { it.startsWith("media/$date/") }
+                    return PutResult.Applied(row)
+                }
+
+                override fun uploadMedia(
+                    credentials: SyncCredentials,
+                    date: String,
+                    filename: String,
+                    updatedAt: Long,
+                    sha256: String,
+                    contentType: String,
+                    file: File,
+                ): PutResult<RemoteMedia> {
+                    val key = "media/$date/$filename"
+                    val bytes = file.readBytes()
+                    val row = RemoteMedia(
+                        date = date,
+                        filename = filename,
+                        sha256 = sha256,
+                        updatedAt = updatedAt,
+                        syncedAt = ++serverSeq,
+                        deleted = false,
+                    )
+                    serverMedia[key] = row to bytes
+                    return PutResult.Applied(row)
+                }
+
+                override fun deleteMedia(credentials: SyncCredentials, date: String, filename: String, updatedAt: Long) {
+                    serverMedia.remove("media/$date/$filename")
+                }
+
+                override fun downloadMedia(
+                    credentials: SyncCredentials,
+                    date: String,
+                    filename: String,
+                    destination: File,
+                ): Boolean {
+                    if (failMediaDownload) throw java.io.IOException("offline")
+                    val pair = serverMedia["media/$date/$filename"] ?: return false
+                    SyncMetaStore.writeBytesAtomically(destination, pair.second)
+                    return true
+                }
+
+                override fun putPin(
+                    credentials: SyncCredentials,
+                    date: String,
+                    updatedAt: Long,
+                    deleted: Boolean,
+                    pinCode: Int?,
+                ): PutResult<RemotePin> {
+                    val existing = serverPins[date]
+                    if (existing != null && existing.updatedAt > updatedAt) {
+                        return PutResult.Conflict(existing)
+                    }
+                    val row = RemotePin(date, if (deleted) null else pinCode, updatedAt, ++serverSeq, deleted)
+                    serverPins[date] = row
+                    return PutResult.Applied(row)
+                }
+
+                override fun putSettings(
+                    credentials: SyncCredentials,
+                    updatedAt: Long,
+                    payload: String,
+                ): PutResult<RemoteSettings> {
+                    val existing = serverSettings
+                    if (existing != null && existing.updatedAt > updatedAt) {
+                        return PutResult.Conflict(existing)
+                    }
+                    val row = RemoteSettings(payload, updatedAt, ++serverSeq)
+                    serverSettings = row
+                    return PutResult.Applied(row)
+                }
+            }
+
+            val creds = SyncCredentials("https://sync.example.workers.dev", "secret")
+            var clockA = 5_000L
+            var clockB = 6_000L
+            val engineA = CloudflareSyncEngine(dirA, transport) { ++clockA }
+            val engineB = CloudflareSyncEngine(dirB, transport) { ++clockB }
+
+            // Populate Device A before sync is enabled (testing initial file reconciliation).
+            val date = java.time.LocalDate.of(2026, 11, 30)
+            val inkPayload = byteArrayOf(0x41, 0x44, 0x49, 0x31, 0, 0, 0, 0)
+            File(dirA, "entries").mkdirs()
+            File(dirA, "entries/2026-11-30.ink").writeBytes(inkPayload)
+            val photoBytes = byteArrayOf(9, 8, 7, 6)
+            File(dirA, "media/2026-11-30").mkdirs()
+            File(dirA, "media/2026-11-30/photo-1.webp").writeBytes(photoBytes)
+            val itemJson = PaperItemsStore.encodeItemsJson(
+                listOf(
+                    PaperItem(
+                        id = "p1",
+                        kind = PaperItemKind.PHOTO,
+                        ref = "photo-1.webp",
+                        label = "Photo",
+                        durationMs = 0L,
+                        x = 10f,
+                        y = 20f,
+                        width = 120f,
+                        height = 90f,
+                    ),
+                ),
+            )
+            File(dirA, "entries/2026-11-30.items").writeText(itemJson)
+            File(dirA, "pins").mkdirs()
+            File(dirA, "pins/2026-11-30.pin").writeBytes(byteArrayOf(6))
+            File(dirA, "settings.txt").writeText("theme=dark\ntoolbar=icon_only\n")
+
+            val pushOutcome = engineA.sync(creds)
+            assertEquals(1, pushOutcome.pushedDays)
+            assertEquals(1, pushOutcome.pushedPins)
+            assertTrue(pushOutcome.pushedSettings)
+
+            // Device B has 2026-11-30 open on screen: day update must be deferred, while pin & settings apply.
+            val deferredPull = engineB.sync(creds, isActiveOpenDate = { it == date })
+            assertEquals(0, deferredPull.pulledDays)
+            assertEquals(1, deferredPull.pulledPins)
+            assertTrue(deferredPull.pulledSettings)
+            assertFalse(File(dirB, "entries/2026-11-30.ink").exists())
+            assertArrayEquals(byteArrayOf(6), File(dirB, "pins/2026-11-30.pin").readBytes())
+            assertEquals("theme=dark\ntoolbar=icon_only\n", File(dirB, "settings.txt").readText())
+
+            // Closing the sheet lets the deferred day update pull cleanly with its media and ink.
+            val fullPull = engineB.sync(creds, isActiveOpenDate = { false })
+            assertEquals(1, fullPull.pulledDays)
+            assertArrayEquals(inkPayload, File(dirB, "entries/2026-11-30.ink").readBytes())
+            assertArrayEquals(photoBytes, File(dirB, "media/2026-11-30/photo-1.webp").readBytes())
+            assertEquals(itemJson, File(dirB, "entries/2026-11-30.items").readText())
+
+            // Device A clears the day -> Device B receives the tombstone and deletes local files.
+            File(dirA, "entries/2026-11-30.ink").delete()
+            File(dirA, "entries/2026-11-30.items").delete()
+            File(dirA, "media/2026-11-30").deleteRecursively()
+            engineA.markDayDirty(date, deleted = true)
+            engineA.sync(creds)
+
+            assertTrue(serverMedia.isEmpty())
+
+            val deletePull = engineB.sync(creds)
+            assertEquals(1, deletePull.pulledDays)
+            assertFalse(File(dirB, "entries/2026-11-30.ink").exists())
+            assertFalse(File(dirB, "entries/2026-11-30.items").exists())
+            assertFalse(File(dirB, "media/2026-11-30/photo-1.webp").exists())
+
+            // Device B edits offline while Device A writes a newer version: B's copy is kept aside, not lost.
+            File(dirB, "entries/2026-11-30.items").apply {
+                writeText("local-b")
+                setLastModified(1_000L)
+            }
+            // Earlier timestamps came from real file mtimes, so jump past wall-clock time.
+            clockA = System.currentTimeMillis() + 3_600_000L
+            File(dirA, "entries/2026-11-30.items").apply {
+                writeText("[]")
+                setLastModified(1_000L)
+            }
+            engineA.sync(creds)
+            val conflictPull = engineB.sync(creds)
+            assertEquals(1, conflictPull.pulledDays)
+            assertEquals("[]", File(dirB, "entries/2026-11-30.items").readText())
+            val backups = File(dirB, "sync_conflicts/2026-11-30").walk()
+                .filter { it.name == "2026-11-30.items" }
+                .map { it.readText() }
+                .toList()
+            assertEquals(listOf("local-b"), backups)
+
+            // Open, dirty day on B with an older edit than A's: neither pull nor push may touch B's files.
+            val openDate = java.time.LocalDate.of(2026, 12, 1)
+            File(dirB, "entries/2026-12-01.items").apply {
+                writeText("open-b")
+                setLastModified(1_000L)
+            }
+            File(dirA, "entries/2026-12-01.items").apply {
+                writeText("[]")
+                setLastModified(System.currentTimeMillis())
+            }
+            engineA.sync(creds)
+            val openSync = engineB.sync(creds, isActiveOpenDate = { it == openDate })
+            assertEquals(0, openSync.pushedDays)
+            assertEquals("open-b", File(dirB, "entries/2026-12-01.items").readText())
+            assertFalse(File(dirB, "sync_conflicts/2026-12-01").exists())
+            engineB.sync(creds)
+            assertEquals("[]", File(dirB, "entries/2026-12-01.items").readText())
+            assertTrue(File(dirB, "sync_conflicts/2026-12-01").exists())
+
+            // An open day with no newer server copy is still backed up (pushed), e.g. after pressing Home.
+            val openNewer = java.time.LocalDate.of(2026, 12, 3)
+            File(dirB, "entries/2026-12-03.items").writeText("open-newer")
+            val openPush = engineB.sync(creds, isActiveOpenDate = { it == openNewer })
+            assertEquals(1, openPush.pushedDays)
+            assertEquals("open-newer", serverDays["2026-12-03"]?.itemsJson)
+
+            // A media download failure aborts the pull, so the next sync retries instead of leaving a hole.
+            val photoDate = "2026-12-02"
+            File(dirA, "media/$photoDate").mkdirs()
+            File(dirA, "media/$photoDate/photo-2.webp").writeBytes(photoBytes)
+            File(dirA, "entries/$photoDate.items").writeText(
+                PaperItemsStore.encodeItemsJson(
+                    listOf(
+                        PaperItem(
+                            id = "p2",
+                            kind = PaperItemKind.PHOTO,
+                            ref = "photo-2.webp",
+                            label = "Photo",
+                            durationMs = 0L,
+                            x = 0f,
+                            y = 0f,
+                            width = 10f,
+                            height = 10f,
+                        ),
+                    ),
+                ),
+            )
+            engineA.sync(creds)
+            failMediaDownload = true
+            assertThrows(java.io.IOException::class.java) { engineB.sync(creds) }
+            assertFalse(File(dirB, "entries/$photoDate.items").exists())
+            failMediaDownload = false
+            engineB.sync(creds)
+            assertArrayEquals(photoBytes, File(dirB, "media/$photoDate/photo-2.webp").readBytes())
+
+            // Removing the photo on A deletes it from the server as well.
+            File(dirA, "entries/$photoDate.items").writeText("[]")
+            engineA.sync(creds)
+            assertFalse(serverMedia.containsKey("media/$photoDate/photo-2.webp"))
+        } finally {
+            DayState.resetForTests()
+            dirA.deleteRecursively()
+            dirB.deleteRecursively()
+        }
     }
 }

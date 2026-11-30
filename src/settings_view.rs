@@ -1,5 +1,5 @@
 use crate::settings::{AppSettings, DateFormat, DiaryPlugin, Palette, ThemeMode, ToolbarMode};
-use gpui::{App, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
+use gpui::{App, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -8,10 +8,13 @@ pub enum SettingsAction {
     SetToolbar(ToolbarMode),
     SetDateFormat(DateFormat),
     TogglePlugin(DiaryPlugin),
+    OpenCloudSync,
+    SyncNow,
 }
 
 pub fn settings_page(
     current: AppSettings,
+    sync_status: &str,
     palette: Palette,
     on_action: impl Fn(SettingsAction, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -69,6 +72,35 @@ pub fn settings_page(
         )
     });
 
+    let cloud_sync_options = [
+        (
+            "cloud-sync-config",
+            "Cloudflare Sync",
+            sync_status.to_string(),
+            "›",
+            SettingsAction::OpenCloudSync,
+        ),
+        (
+            "cloud-sync-now",
+            "Sync now",
+            "Push local changes and pull updates from Cloudflare D1 & R2".to_string(),
+            // The GPUI font has no "↻" (renders as tofu); "›" is known to render, as on the card above.
+            "›",
+            SettingsAction::SyncNow,
+        ),
+    ]
+    .map(|(id, label, description, glyph, action)| {
+        let on_action = on_action.clone();
+        action_card(
+            id,
+            label,
+            description,
+            palette,
+            glyph,
+            move |window, app| on_action(action, window, app),
+        )
+    });
+
     div()
         .id("settings-scroll")
         .flex_1()
@@ -85,6 +117,12 @@ pub fn settings_page(
                 .flex()
                 .flex_col()
                 .gap(px(24.))
+                .child(section(
+                    "Cloud sync",
+                    "Sync entries, media, pins, and settings to your self-hosted Cloudflare Worker.",
+                    palette,
+                    cloud_sync_options,
+                ))
                 .child(section(
                     "Plugins",
                     "Optional tools that load into the day toolbox only when enabled.",
@@ -147,12 +185,13 @@ fn section<const N: usize>(
 fn setting_card(
     id: &'static str,
     label: &'static str,
-    description: &'static str,
+    description: impl Into<SharedString>,
     active: bool,
     palette: Palette,
     trailing: impl IntoElement,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let description: SharedString = description.into();
     div()
         .id(id)
         .focusable()
@@ -251,4 +290,19 @@ fn toggle_card(
                 .bg(rgb(if enabled { palette.paper } else { palette.muted })),
         );
     setting_card(id, label, description, enabled, palette, switch, on_toggle)
+}
+
+fn action_card(
+    id: &'static str,
+    label: &'static str,
+    description: impl Into<SharedString>,
+    palette: Palette,
+    trailing_glyph: &'static str,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let trailing = div()
+        .text_size(px(18.))
+        .text_color(rgb(palette.muted))
+        .child(trailing_glyph);
+    setting_card(id, label, description, false, palette, trailing, on_press)
 }

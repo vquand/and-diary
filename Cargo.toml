@@ -14,9 +14,12 @@ chrono = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+futures = "0.3"
 gpui = { package = "gpui-pre", version = "=0.3.6", default-features = false }
 gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "5fd54f4554263ae06753e90472c7f2e2ff5d7495", default-features = false }
 jni = "0.22"
+log = "0.4"
 
 [profile.release]
 strip = "debuginfo"
