@@ -52,11 +52,15 @@ app/                        Android application module
     HanziStrokeMatcher.kt   stroke scoring
     DiaryActivity.kt        NativeActivity, document picker, system bars, settings JNI
     DiarySettings.kt        palette and toolbar preferences on the Android side
+    CloudflareSync.kt       optional sync: transport, engine, sync_meta.json, token cipher
+    SyncSettingsDialog.kt   Worker URL and token dialog
   src/main/java/dev/gpui/mobile/
     GpuiPlatformView.kt     platform view factory
   src/test/java/.../DiaryCoreTests.kt
 assets/stickers/            catalog.json, classic WebP, sprite sheets
 assets/hanzi/words.json     practice characters and normalized strokes
+app/src/debug/res/          debug-only overrides: label "Diary (debug)", red-framed icon
+sync-worker/                self-hosted Cloudflare Worker (D1 + R2) and scripts/setup.sh
 ```
 
 `app/build.gradle.kts` adds the repo-root `assets/` directory as Android assets and compiles the Rust library in `buildRustLibrary`.
@@ -82,13 +86,14 @@ Shipped around the page:
 - Vertical month list, Monday-first grids, today ring, entry dots for `YYYY-MM-DD.ink` or `.items`.
 - Hanzi badge when an items file contains a `"kind":"hanzi"` object whose `score` is greater than 0.
 - Long-press (and secondary click) opens the pin picker. Pins and dots are independent.
+- Optional Cloudflare sync of entries, media, pins, and settings to the user's own Worker (Settings → Cloud sync). Last write wins per day; unsynced local edits that lose are copied to `files/sync_conflicts/`.
 - Settings: theme auto/light/dark, toolbar icon-only / icon-and-label / label-only, seven date formats. Rust saves `files/settings.txt` and pushes palette integers to Kotlin.
 
 Still only in PLAN.md: choosable paper templates (blank, ruled, square grid, 田字格) and section stacking, guide spacing and paper color, backup and restore, clipboard image paste. Photos, video, and audio already arrive through `ACTION_OPEN_DOCUMENT`.
 
 ## Data on device
 
-All of this is app-private internal storage (`context.filesDir`). `android:allowBackup="false"`. The manifest requests no network permission. It declares `WRITE_EXTERNAL_STORAGE` with `maxSdkVersion="28"` so Gallery export can work through Android 9; newer releases use MediaStore. Do not add `INTERNET`, analytics, or accounts, and do not turn backup on, unless the task explicitly changes that product decision. Do not log diary contents.
+All of this is app-private internal storage (`context.filesDir`). `android:allowBackup="false"`. The manifest requests `INTERNET` and `ACCESS_NETWORK_STATE` solely for the optional self-hosted Cloudflare sync (`CloudflareSync.kt`, `sync-worker/`); it makes no request until the user saves a URL and token in Settings. Sync state lives in `files/sync_meta.json`. Credentials sit in shared preferences `diary_sync_config`, with the bearer token AES-GCM encrypted under an Android Keystore key (`TokenCipher`). It declares `WRITE_EXTERNAL_STORAGE` with `maxSdkVersion="28"` so Gallery export can work through Android 9; newer releases use MediaStore. Do not add analytics, accounts, or any other network use, and do not turn backup on, unless the task explicitly changes that product decision. Do not log diary contents.
 
 | Path | Format |
 | --- | --- |
@@ -97,6 +102,8 @@ All of this is app-private internal storage (`context.filesDir`). `android:allow
 | `files/media/YYYY-MM-DD/` | Copies of picked media. Item `ref` is the filename. Unused files are pruned when leaving a day. |
 | `files/pins/YYYY-MM-DD.pin` | One byte, the `Pin` discriminant (1–13). Ids are stable. |
 | `files/settings.txt` | `theme=`, `toolbar=`, `date_format=` lines. Missing file means defaults. This is the source of truth. |
+| `files/sync_meta.json` | Sync cursor and per-day, pin, media, and settings `updatedAt`/dirty/sha256 state. Deleted when the sync URL changes or sync is disconnected. |
+| `files/sync_conflicts/YYYY-MM-DD/<ms>/` | Copy of a day's `.ink`, `.items`, and `media/` taken when a newer remote version overwrote unsynced local edits. Outside `entries/`, so it never shows a calendar dot. |
 
 Writes go through a temp file or `AtomicFile`, then rename. Calendar dots appear only for exact `YYYY-MM-DD.ink` / `.items` names, not for `*.ink.new` or non-canonical dates. Keep that strictness.
 
@@ -127,6 +134,8 @@ The Rust task always builds `--locked --release` for `aarch64-linux-android` and
 
 Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
 
+Release APK: `app/build/outputs/apk/release/app-release.apk`. It is signed when `local.properties` has `diary.release.storeFile`, `diary.release.storePassword`, and `diary.release.keyAlias`. The owner's keystore lives outside the repo, in `~/.config/and-diary/`. Losing it means installed release apps can no longer be updated. `local.properties` can also hold `diary.sync.url` and `diary.sync.token` (from `sync-worker/scripts/setup.sh`). Gradle bakes them into `BuildConfig.SYNC_URL` and `BuildConfig.SYNC_TOKEN` for both build types, so an APK built on that machine must not be shared.
+
 `cargo test --locked` runs the host tests in `calendar`, `pins`, and `settings`. Android UI modules are `cfg`'d out off Android. Kotlin unit tests are plain JVM tests in `DiaryCoreTests` and do not need a device.
 
 ## Conventions
@@ -135,6 +144,9 @@ Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
 - For new Android copy, add strings in `app/src/main/res/values/strings.xml`. Calendar and settings copy is mostly hardcoded in Rust. `HanziPracticeDialog` and `PaperItemRenderer` also hardcode a few English status lines. Put new copy with the neighboring text instead of adding another hardcoded island.
 - Keep entry files independent of the GPUI shell so a later UI change can still read them.
 - Prefer the existing atomic write pattern for anything stored in `filesDir`.
+- Images are WebP. Bundled artwork (stickers, washi tape, pins) ships as `.webp`. Every image that enters `files/media` is re-encoded to WebP on import (`PaperItemsStore.importPhotoAsWebp`, `webpCompressFormat()`). Never store the picked original or add a PNG/JPEG path for stored images. The PNG and JPEG choices in **Save selection** are Gallery export formats only.
+- Sync blobs are content-addressed by sha256. The worker passes it to R2 `put`, which rejects mismatched bytes, and the client checks the `X-Content-Sha256` header on download. `synced_at` is a cross-table monotonic counter assigned inside each write statement; keep the `/v1/changes` high-water read before the row queries.
+- Sync pushes each item on its own, so one failure never blocks the rest. The open day (`setActiveOpenDate`) is neither pulled nor pushed until its sheet closes. Media over 100 MB (`MAX_UPLOAD_BYTES`, the Cloudflare body limit) stays on the device. `SyncMetaStore.forDir` is the only way to open the sync state, because every caller must share one lock and cache. `CloudflareSyncManager` runs syncs on a single-thread executor; never hold a lock the UI thread takes while a sync is running.
 - Pin ids, sticker ids, the ink magic number, and the items JSON keys are on-disk formats. Bump them only with a compatible reader.
 - `Cargo.lock` is committed. Gradle invokes cargo with `--locked`.
 - Do not commit `target/`, `app/build/`, `.gradle/`, `local.properties`, or `docs/screenshots/`.
@@ -148,4 +160,6 @@ Do not commit screenshots, or a device's `files/entries` or `files/media`. `docs
 - Read PLAN.md as a wishlist. Implementing a planned feature is in scope only when the task asks for it. Documenting it as already shipped is not.
 - UI, storage, and JNI are easy to break together. A calendar dot, a pin, and a hanzi badge are three different signals. Test the one you touched.
 - `gpui-mobile` touch input does not provide pen pressure. Pressure stays on the Android ink view. Do not move live inking into GPUI.
+- `DiaryActivity.onCreate` calls `System.loadLibrary("and_diary")` before `super.onCreate`. NativeActivity loads the library without registering it with the class loader, so without that call every Kotlin `external fun` fails with "No implementation found".
+- JNI callbacks into Rust run on Java threads, not the GPUI thread. They may only set the `PENDING_*` statics and call `wake_shell()`. Never call `window.request_frame()` or other GPUI APIs from them.
 - The platform view id `diary_ink` and the native library name `and_diary` are a contract between the manifest, Gradle, and Rust. Rename them together if you ever rename them.

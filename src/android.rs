@@ -6,6 +6,7 @@ use crate::{
     settings_view::{self, SettingsAction},
 };
 use chrono::{Datelike, Local, NaiveDate};
+use futures::{StreamExt, channel::mpsc::UnboundedSender};
 use gpui::{
     App, Application, Context, HitboxBehavior, IntoElement, LongPressEvent, Render, ScrollStrategy,
     Task, TouchPhase, UniformListScrollHandle, Window, WindowOptions, canvas, div, prelude::*, px,
@@ -33,6 +34,18 @@ use std::{
 
 static PENDING_DATE: Mutex<Option<NaiveDate>> = Mutex::new(None);
 static PENDING_DAYS_REFRESH: AtomicBool = AtomicBool::new(false);
+static PENDING_SYNC_REFRESH: AtomicBool = AtomicBool::new(false);
+static PENDING_SETTINGS_RELOAD: AtomicBool = AtomicBool::new(false);
+static PENDING_SYNC_STATUS: AtomicBool = AtomicBool::new(false);
+/// Wakes the shell from Java threads. JNI callbacks run off the GPUI thread, so they only set the
+/// PENDING_* flags and send here; the receiver task notifies `Diary` on GPUI's own thread.
+static SHELL_WAKER: Mutex<Option<UnboundedSender<()>>> = Mutex::new(None);
+
+fn wake_shell() {
+    if let Some(waker) = SHELL_WAKER.lock().ok().as_ref().and_then(|guard| guard.as_ref()) {
+        let _ = waker.unbounded_send(());
+    }
+}
 
 fn clear_pending_date() {
     if let Ok(mut pending) = PENDING_DATE.lock() {
@@ -74,6 +87,7 @@ struct Diary {
     pin_picker: Option<(NaiveDate, bool)>,
     settings_path: PathBuf,
     settings: AppSettings,
+    sync_status: String,
     scroll: UniformListScrollHandle,
     today: NaiveDate,
 }
@@ -83,6 +97,18 @@ impl Diary {
         cx.observe_window_activation(window, |diary, window, _| {
             if !window.is_window_active() {
                 diary.finish_header_scrub(true);
+            }
+        })
+        .detach();
+        let (waker, mut wakes) = futures::channel::mpsc::unbounded::<()>();
+        if let Ok(mut slot) = SHELL_WAKER.lock() {
+            *slot = Some(waker);
+        }
+        cx.spawn(async move |this, cx| {
+            while wakes.next().await.is_some() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
             }
         })
         .detach();
@@ -109,6 +135,7 @@ impl Diary {
             pin_picker: None,
             settings_path,
             settings,
+            sync_status: sync_status_summary(),
             scroll,
             today,
         };
@@ -218,6 +245,7 @@ impl Diary {
         self.entry = None;
         self.pin_picker = None;
         self.show_settings = true;
+        self.sync_status = sync_status_summary();
         cx.notify();
     }
 
@@ -236,11 +264,22 @@ impl Diary {
             SettingsAction::SetToolbar(toolbar) => self.settings.toolbar = toolbar,
             SettingsAction::SetDateFormat(date_format) => self.settings.date_format = date_format,
             SettingsAction::TogglePlugin(plugin) => self.settings.toggle_plugin(plugin),
+            SettingsAction::OpenCloudSync => {
+                open_sync_settings();
+                return;
+            }
+            SettingsAction::SyncNow => {
+                trigger_sync_now();
+                self.sync_status = "Syncing with Cloudflare…".to_string();
+                cx.notify();
+                return;
+            }
         }
         if let Err(error) = settings::save(&self.settings_path, self.settings) {
             eprintln!("could not save settings: {error}");
         }
         apply_android_settings(self.settings);
+        notify_settings_written();
         cx.notify();
     }
 
@@ -251,6 +290,7 @@ impl Diary {
                 cx.notify();
                 return;
             }
+            notify_pin_written(date, pin.map(|p| p as i32).unwrap_or(0));
             let pins = Rc::make_mut(&mut self.pins);
             if let Some(pin) = pin {
                 pins.insert(date, pin);
@@ -276,6 +316,20 @@ impl Render for Diary {
             && PENDING_DAYS_REFRESH.swap(false, Ordering::AcqRel)
         {
             self.refresh_days(cx);
+        }
+        if PENDING_SETTINGS_RELOAD.swap(false, Ordering::AcqRel) {
+            self.settings = settings::load(&self.settings_path);
+            apply_android_settings(self.settings);
+        }
+        if PENDING_SYNC_REFRESH.swap(false, Ordering::AcqRel) {
+            self.pins_version += 1;
+            self.refresh_days(cx);
+            self.refresh_pins(cx);
+            if self.show_settings {
+                self.sync_status = sync_status_summary();
+            }
+        } else if PENDING_SYNC_STATUS.swap(false, Ordering::AcqRel) && self.show_settings {
+            self.sync_status = sync_status_summary();
         }
 
         let [left, top, right, bottom] = android_jni::platform()
@@ -351,6 +405,7 @@ impl Render for Diary {
                 )
                 .child(settings_view::settings_page(
                     self.settings,
+                    &self.sync_status,
                     palette,
                     move |action, _, app| {
                         let _ = diary.update(app, |diary, cx| {
@@ -825,10 +880,7 @@ pub extern "system" fn Java_io_github_vquand_anddiary_DiaryActivity_nativeOnDate
         if let Ok(mut pending) = PENDING_DATE.lock() {
             *pending = Some(date);
         }
-        if let Some(window) = android_jni::platform().and_then(|platform| platform.primary_window())
-        {
-            window.request_frame();
-        }
+        wake_shell();
     }
 }
 
@@ -838,9 +890,94 @@ pub extern "system" fn Java_io_github_vquand_anddiary_DiaryActivity_nativeOnDayW
     _class: jni::objects::JClass<'_>,
 ) {
     PENDING_DAYS_REFRESH.store(true, Ordering::Release);
-    if let Some(window) = android_jni::platform().and_then(|platform| platform.primary_window()) {
-        window.request_frame();
+    wake_shell();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_vquand_anddiary_DiaryActivity_nativeOnSyncUpdated(
+    _env: jni::EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+    reload_settings: jni::sys::jboolean,
+) {
+    PENDING_SYNC_REFRESH.store(true, Ordering::Release);
+    if reload_settings {
+        PENDING_SETTINGS_RELOAD.store(true, Ordering::Release);
     }
+    wake_shell();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_vquand_anddiary_DiaryActivity_nativeOnSyncStatusChanged(
+    _env: jni::EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+) {
+    PENDING_SYNC_STATUS.store(true, Ordering::Release);
+    wake_shell();
+}
+
+/// Calls a static `void` method on `DiaryActivity`, passing the activity first, then `$arg`s.
+macro_rules! call_activity_void {
+    ($name:literal, $sig:literal $(, $arg:expr)*) => {{
+        let _ = android_jni::with_env(|env| {
+            let activity = android_jni::activity(env)?;
+            let class = android_jni::find_app_class(env, "io.github.vquand.anddiary.DiaryActivity")?;
+            let result = env.call_static_method(
+                &class,
+                jni_str!($name),
+                jni_sig!($sig),
+                &[JValue::Object(&activity) $(, $arg)*],
+            );
+            if result.is_err() {
+                env.exception_clear();
+            }
+            result.map(|_| ()).map_err(|error| error.to_string())
+        });
+    }};
+}
+
+fn open_sync_settings() {
+    call_activity_void!("openSyncSettings", "(Landroid/app/Activity;)V");
+}
+
+fn trigger_sync_now() {
+    call_activity_void!("triggerSyncNow", "(Landroid/app/Activity;)V");
+}
+
+fn sync_status_summary() -> String {
+    android_jni::with_env(|env| {
+        let activity = android_jni::activity(env)?;
+        let class = android_jni::find_app_class(env, "io.github.vquand.anddiary.DiaryActivity")?;
+        let result: jni::errors::Result<_> = (|| {
+            let value = env.call_static_method(
+                &class,
+                jni_str!("syncStatusSummary"),
+                jni_sig!("(Landroid/app/Activity;)Ljava/lang/String;"),
+                &[JValue::Object(&activity)],
+            )?;
+            let jstr = jni::objects::JString::cast_local(env, value.l()?)?;
+            Ok(jstr.to_string())
+        })();
+        if result.is_err() {
+            env.exception_clear();
+        }
+        result.map_err(|error| error.to_string())
+    })
+    .unwrap_or_else(|_| "Tap to configure".to_string())
+}
+
+fn notify_pin_written(date: NaiveDate, pin_code: i32) {
+    call_activity_void!(
+        "notifyPinWritten",
+        "(Landroid/app/Activity;IIII)V",
+        JValue::Int(date.year()),
+        JValue::Int(date.month() as i32),
+        JValue::Int(date.day() as i32),
+        JValue::Int(pin_code)
+    );
+}
+
+fn notify_settings_written() {
+    call_activity_void!("notifySettingsWritten", "(Landroid/app/Activity;)V");
 }
 
 fn apply_android_settings(settings: AppSettings) {
@@ -874,8 +1011,42 @@ fn apply_android_settings(settings: AppSettings) {
     });
 }
 
+/// Installs the logger before gpui-mobile does (its `init_once` then fails to replace it, which it
+/// ignores), with the same tag and level, minus one false alarm: android-activity 0.6.1 logs every
+/// `ALOOPER_POLL_CALLBACK` as an error, but `ALooper_pollOnce` returns it by design after running the
+/// gpui-mobile dispatcher's `ALooper_addFd` callback. Other android-activity errors still get through.
+fn init_logger() {
+    struct QuietPollCallback(android_logger::AndroidLogger);
+
+    impl log::Log for QuietPollCallback {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            self.0.enabled(metadata)
+        }
+
+        fn log(&self, record: &log::Record) {
+            let spurious = record.target().starts_with("android_activity")
+                && record.args().as_str().is_some_and(|text| text.starts_with("Spurious ALOOPER_POLL_CALLBACK"));
+            if !spurious {
+                self.0.log(record);
+            }
+        }
+
+        fn flush(&self) {
+            self.0.flush();
+        }
+    }
+
+    let config = android_logger::Config::default()
+        .with_max_level(log::LevelFilter::Info)
+        .with_tag("gpui-android");
+    if log::set_boxed_logger(Box::new(QuietPollCallback(android_logger::AndroidLogger::new(config)))).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
+    init_logger();
     let directory = app.internal_data_path().expect("Android files directory");
     android_jni::install_panic_hook();
     android_jni::init_platform(&app);

@@ -369,6 +369,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             currentDate = targetDate
             entry = InkEntry(context, targetDate, brushes)
             itemsStore = PaperItemsStore(context, targetDate)
+            CloudflareSyncManager.setActiveOpenDate(targetDate)
+            CloudflareSyncManager.scheduleDebouncedSync(context)
             paper.reloadForCurrentDate()
             if (notifyHost) DiaryActivity.notifyDateSelected(targetDate)
         }
@@ -429,11 +431,16 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         attachedSheets.add(this)
+        CloudflareSyncManager.setActiveOpenDate(currentDate)
         paper.syncDiskItemUpdatesIfNeeded()
     }
 
     override fun onDetachedFromWindow() {
         attachedSheets.remove(this)
+        if (attachedSheets.isEmpty()) {
+            CloudflareSyncManager.setActiveOpenDate(null)
+            CloudflareSyncManager.scheduleDebouncedSync(context)
+        }
         paper.cancelGesture()
         paper.cancelPendingHanziPick()
         paper.animate().cancel()
@@ -782,9 +789,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     writeItems = { targetStore.write(it) },
                 )
                 when (outcome) {
-                    DiskMergeOutcome.MERGED -> mainHandler.post {
-                        notifyAttachedSheetsDiskChanged(targetDate)
-                        DiaryActivity.notifyDayWritten()
+                    DiskMergeOutcome.MERGED -> {
+                        CloudflareSyncManager.markDayDirty(context, targetDate, deleted = false)
+                        mainHandler.post {
+                            notifyAttachedSheetsDiskChanged(targetDate)
+                            DiaryActivity.notifyDayWritten()
+                        }
                     }
                     DiskMergeOutcome.DISCARDED -> deleteMediaFileIfBacked(targetStore, item)
                 }
@@ -1370,6 +1380,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                     appended = true
                                 }
                                 if (appended) {
+                                    CloudflareSyncManager.markDayDirty(context, oldEntry.date, deleted = false)
                                     mainHandler.post {
                                         notifyAttachedSheetsDiskChanged(oldEntry.date)
                                         DiaryActivity.notifyDayWritten()
@@ -3510,6 +3521,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             redoStack.clear()
             updateHistoryButtons()
             notifyAttachedSheetsDiskChanged(currentDate)
+            CloudflareSyncManager.markDayDirty(context, currentDate, deleted = true)
+            DiaryActivity.notifyDayWritten()
             // Prune with an EMPTY retained set so in-flight jobs keep their protected files
             pruneUnusedMediaAsync(storeToClear, emptySet())
         }
@@ -3597,6 +3610,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             wrote = doInk || doItems
                         }
                         if (wrote) {
+                            CloudflareSyncManager.markDayDirty(
+                                context,
+                                capturedEntry.date,
+                                deleted = nextStrokes.isEmpty() && nextItems.isEmpty(),
+                            )
                             mainHandler.post { DiaryActivity.notifyDayWritten() }
                         }
                     } catch (error: Exception) {

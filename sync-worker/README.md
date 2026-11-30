@@ -1,0 +1,70 @@
+# Self-hosted Cloudflare Sync Worker
+
+Optional single-user sync backend for Diary (`and-diary`), built with **Cloudflare Workers + D1 (SQLite) + R2**.
+
+No user accounts or third-party OAuth setup are required. You deploy this Worker to your own Cloudflare account, generate a secret Bearer token, and paste the Worker URL + token into **Settings → Cloudflare Sync** on each device.
+
+## Privacy & Git safety
+
+- `wrangler.jsonc`, `.dev.vars`, `.env*`, `.wrangler/`, and `node_modules/` are gitignored so your D1 `database_id`, R2 bucket name, and `SYNC_TOKEN` are never committed to Git.
+- Never commit personal URLs or secrets.
+
+## Quick setup (one script)
+
+```sh
+sync-worker/scripts/setup.sh
+./gradlew :app:installDebug
+```
+
+The script logs you in to Cloudflare and creates the D1 database and R2 bucket. It applies the migration, deploys the Worker, and sets a random `SYNC_TOKEN`. It then writes the Worker URL and token into the repo's gitignored `local.properties` (mode 600). Your builds read those two values. On each device, open **Settings → Cloudflare Sync** and tap **Use this build's Worker**.
+
+Re-running the script reuses the existing database, bucket, and token. `--rotate` makes a new token, and every device then has to connect again. Your own debug and release builds both include the token, so do not share an APK you built. CI builds have no `local.properties` and include neither the URL nor the token.
+
+## Manual deploy to your Cloudflare account
+
+```sh
+cd sync-worker
+npm install
+cp wrangler.example.jsonc wrangler.jsonc
+```
+
+1. Create your D1 database and R2 bucket:
+
+```sh
+npx wrangler d1 create and-diary-db
+npx wrangler r2 bucket create and-diary-media
+```
+
+2. Put the printed `database_id` and your bucket name into your local gitignored `wrangler.jsonc`.
+3. Apply the SQLite migration:
+
+```sh
+npm run db:migrate:remote
+```
+
+4. Generate a random secret token and upload it as a Worker secret:
+
+```sh
+openssl rand -hex 32
+npx wrangler secret put SYNC_TOKEN
+```
+
+5. Deploy the Worker:
+
+```sh
+npm run deploy
+```
+
+6. Open **Settings → Cloudflare Sync** in the Diary app on your tablet/phone, enter your deployed `https://...workers.dev` URL and the `SYNC_TOKEN` you generated, and tap **Save & Sync**.
+
+## Limits
+
+- The app only accepts an `https://` URL. Android blocks plain HTTP, so `wrangler dev` needs a tunnel or `wrangler dev --remote`.
+- Cloudflare limits each request body to 100 MB on the Free and Pro plans. A photo, video, or audio file larger than that stays on the device that added it. Other devices show the item without the file.
+- Deleting a day in the app deletes its ink and media from D1 and R2. Removing one photo from a page deletes that file from R2 on the next sync.
+
+## Tests
+
+```sh
+npm test
+```

@@ -47,7 +47,7 @@ The Gradle build compiles the Rust library for `aarch64-linux-android` and packa
 - A tablet is the layout this was designed for. A stylus is the way the page expects to be written: pressure comes through when the pen reports it, and an S Pen side button erases. Other Android styli that report themselves as a stylus can draw as well.
 - A finger scrolls the page. Enable **Finger** on the day toolbar to draw without a pen.
 
-The app creates no account and requests no network access. Saving a selection to Gallery uses the system photo library. The only storage permission is `WRITE_EXTERNAL_STORAGE`, and only through Android 9.
+The app creates no account. It uses the network only if you connect your own Cloudflare Worker under Settings > Cloud sync (`sync-worker/`); with nothing configured it makes no requests. Saving a selection to Gallery uses the system photo library. The only storage permission is `WRITE_EXTERNAL_STORAGE`, and only through Android 9.
 
 ## A short tour
 
@@ -63,7 +63,7 @@ The app creates no account and requests no network access. Saving a selection to
 
 ## Privacy and where pages live
 
-Diary is an offline journal. Pages stay on the tablet. The manifest requests no network access, the app creates no account, and Android backup is turned off (`android:allowBackup="false"`), so the system backup leaves the diary where it is.
+Diary is an offline journal. Pages stay on the tablet. The manifest requests `INTERNET` only for the optional self-hosted Cloudflare sync, the app creates no account, and Android backup is turned off (`android:allowBackup="false"`), so the system backup leaves the diary where it is.
 
 Everything lives in the app's private internal storage, which other apps cannot read and which is removed if you uninstall Diary:
 

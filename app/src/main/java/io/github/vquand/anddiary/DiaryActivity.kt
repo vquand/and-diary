@@ -23,8 +23,18 @@ class DiaryActivity : NativeActivity() {
     private var pendingStoragePermissionCallback: ((Boolean) -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // NativeActivity dlopens the library without registering it with this class loader, so
+        // every `external fun` here would fail with "No implementation found". Same .so, same handle.
+        // The name must match the manifest's android.app.lib_name.
+        runCatching { System.loadLibrary("and_diary") }
         super.onCreate(savedInstanceState)
         applySystemBars()
+        CloudflareSyncManager.scheduleDebouncedSync(this, delayMs = 400L)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        CloudflareSyncManager.scheduleDebouncedSync(this, delayMs = 400L)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -145,6 +155,52 @@ class DiaryActivity : NativeActivity() {
 
         @JvmStatic
         private external fun nativeOnDayWritten()
+
+        @JvmStatic
+        fun notifySyncApplied(reloadSettings: Boolean) {
+            runCatching { nativeOnSyncUpdated(reloadSettings) }
+        }
+
+        @JvmStatic
+        fun notifySyncStatusChanged() {
+            runCatching { nativeOnSyncStatusChanged() }
+        }
+
+        @JvmStatic
+        private external fun nativeOnSyncUpdated(reloadSettings: Boolean)
+
+        @JvmStatic
+        private external fun nativeOnSyncStatusChanged()
+
+        @JvmStatic
+        fun openSyncSettings(activity: Activity) {
+            activity.runOnUiThread {
+                SyncSettingsDialog.show(activity, DiarySettings.palette(activity)) {
+                    notifySyncStatusChanged()
+                }
+            }
+        }
+
+        @JvmStatic
+        fun syncStatusSummary(activity: Activity): String =
+            CloudflareSyncManager.statusSummary(activity)
+
+        @JvmStatic
+        fun triggerSyncNow(activity: Activity) {
+            CloudflareSyncManager.syncNowAsync(activity)
+        }
+
+        @JvmStatic
+        fun notifyPinWritten(activity: Activity, year: Int, month: Int, day: Int, pinCode: Int) {
+            runCatching { LocalDate.of(year, month, day) }.getOrNull()?.let { date ->
+                CloudflareSyncManager.markPinDirty(activity, date, pinCode.takeIf { it in 1..13 })
+            }
+        }
+
+        @JvmStatic
+        fun notifySettingsWritten(activity: Activity) {
+            CloudflareSyncManager.markSettingsDirty(activity)
+        }
 
         @JvmStatic
         fun applySettings(
