@@ -255,7 +255,7 @@ describe("Diary Cloudflare SQLite sync worker", () => {
       new Request("https://sync.example/v1/days/2026-11-30", {
         method: "PUT",
         headers: authHeaders(token, { "Content-Type": "application/json" }),
-        body: JSON.stringify({ updatedAt: 3000, deleted: true }),
+        body: JSON.stringify({ updatedAt: 3000, deleted: true, baseUpdatedAt: 2000 }),
       }),
     );
     assert.equal(delDay.status, 200);
@@ -372,31 +372,41 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     assert.equal(res.status, 400);
   });
 
-  it("never lets an older concurrent write overwrite a newer one", async () => {
+  it("rejects a day write based on a version that is no longer current", async () => {
     const { call, token, rawDb, db } = createSqliteTestHarness();
-    const putDay = (updatedAt: number, itemsJson: string) =>
+    const putDay = (updatedAt: number, itemsJson: string, baseUpdatedAt: number | null) =>
       call(
         new Request("https://sync.example/v1/days/2026-11-30", {
           method: "PUT",
           headers: authHeaders(token, { "Content-Type": "application/json" }),
-          body: JSON.stringify({ updatedAt, itemsJson }),
+          body: JSON.stringify({ updatedAt, itemsJson, baseUpdatedAt }),
         }),
       );
-    assert.equal((await putDay(100, "[\"old\"]")).status, 200);
-    // Device A's newer write lands right after device B's pre-check read, before B's write.
+    const row = () =>
+      rawDb.prepare("SELECT updated_at, items_json FROM days WHERE date = '2026-11-30'").get() as {
+        updated_at: number;
+        items_json: string;
+      };
+    assert.equal((await putDay(100, '["t0"]', null)).status, 200);
+
+    // Device A edits on top of t0 and wins.
+    assert.equal((await putDay(200, '["a"]', 100)).status, 200);
+    // Device B edited t0 offline with a LATER clock: still a conflict, because B started from t0.
+    assert.equal((await putDay(300, '["b"]', 100)).status, 409);
+    // A device that never saw the day cannot overwrite it either.
+    assert.equal((await putDay(400, '["c"]', null)).status, 409);
+    assert.deepEqual([row().updated_at, row().items_json], [200, '["a"]']);
+
+    // A concurrent write landing between the pre-check and the write is caught by the SQL guard.
     const realGet = db.get;
     db.get = async <T,>(sql: string, params?: readonly unknown[]) => {
-      const row = await realGet.call(db, sql, params);
+      const found = await realGet.call(db, sql, params);
       db.get = realGet;
-      rawDb.prepare("UPDATE days SET updated_at = 200, items_json = '[\"new\"]' WHERE date = '2026-11-30'").run();
-      return row as T | null;
+      rawDb.prepare("UPDATE days SET updated_at = 250, items_json = '[\"race\"]' WHERE date = '2026-11-30'").run();
+      return found as T | null;
     };
-    const stale = await putDay(150, "[\"stale\"]");
-    assert.equal(stale.status, 409);
-    const row = rawDb.prepare("SELECT updated_at, items_json FROM days WHERE date = '2026-11-30'").get() as {
-      updated_at: number;
-      items_json: string;
-    };
-    assert.deepEqual([row.updated_at, row.items_json], [200, '["new"]']);
+    assert.equal((await putDay(500, '["late"]', 200)).status, 409);
+    assert.deepEqual([row().updated_at, row().items_json], [250, '["race"]']);
   });
+
 });

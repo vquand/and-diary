@@ -3691,6 +3691,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
     private data class PreloadKey(val idOrRef: String, val token: Long)
 
+    /** Entry point for code outside the sheet (sync) to make open sheets reload a day from disk. */
+    internal object DiskEvents {
+        fun dayChanged(date: LocalDate) = notifyAttachedSheetsDiskChanged(date)
+    }
+
     private companion object {
         const val MAX_HISTORY = 50
         val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
