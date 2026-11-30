@@ -342,9 +342,15 @@ export async function handleSyncRequest(
         inkBytes?: unknown;
         itemsJson?: unknown;
         itemsSha256?: unknown;
+        baseUpdatedAt?: unknown;
       }>(request);
       if (!body || !isValidTimestamp(body.updatedAt)) {
         return jsonResponse({ error: "Invalid day payload" }, 400);
+      }
+      // The server updatedAt this device last synced, or null for a day it has never seen.
+      const base = body.baseUpdatedAt ?? null;
+      if (base !== null && !isValidTimestamp(base)) {
+        return jsonResponse({ error: "Invalid baseUpdatedAt" }, 400);
       }
 
       const deleted = body.deleted === true;
@@ -369,11 +375,13 @@ export async function handleSyncRequest(
         "SELECT date, updated_at, synced_at, deleted, ink_r2_key, ink_sha256, ink_bytes, items_json, items_sha256 FROM days WHERE date = ?",
         [date],
       );
-      if (existing && existing.updated_at > body.updatedAt) {
+      // Optimistic concurrency: the write only lands on the exact version the device started from,
+      // so an offline edit of old content can never silently replace another device's newer edit.
+      if (existing && existing.updated_at !== base) {
+        if (inkR2Key && existing.ink_r2_key !== inkR2Key) await runtime.blobs.delete(inkR2Key);
         return jsonResponse({ conflict: true, day: formatDayDto(existing) }, 409);
       }
 
-      // The WHERE guard makes last-write-wins atomic: a concurrent newer write is never overwritten.
       const applied = await runtime.db.run(
         `INSERT INTO days (date, updated_at, synced_at, deleted, ink_r2_key, ink_sha256, ink_bytes, items_json, items_sha256)
          VALUES (?, ?, ${NEXT_SYNCED_AT_SQL}, ?, ?, ?, ?, ?, ?)
@@ -386,7 +394,7 @@ export async function handleSyncRequest(
            ink_bytes = excluded.ink_bytes,
            items_json = excluded.items_json,
            items_sha256 = excluded.items_sha256
-         WHERE excluded.updated_at >= days.updated_at`,
+         WHERE days.updated_at IS ?`,
         [
           date,
           body.updatedAt,
@@ -397,6 +405,7 @@ export async function handleSyncRequest(
           inkBytes,
           itemsJson,
           itemsSha256,
+          base,
         ],
       );
 
@@ -405,6 +414,7 @@ export async function handleSyncRequest(
         [date],
       );
       if (!applied) {
+        if (inkR2Key && saved?.ink_r2_key !== inkR2Key) await runtime.blobs.delete(inkR2Key);
         return jsonResponse({ conflict: true, day: saved ? formatDayDto(saved) : null }, 409);
       }
 

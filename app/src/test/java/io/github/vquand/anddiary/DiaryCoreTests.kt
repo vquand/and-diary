@@ -1483,9 +1483,10 @@ class DiaryCoreTests {
                     inkBytes: Long,
                     itemsJson: String?,
                     itemsSha256: String?,
+                    baseUpdatedAt: Long?,
                 ): PutResult<RemoteDay> {
                     val existing = serverDays[date]
-                    if (existing != null && existing.updatedAt > updatedAt) {
+                    if (existing != null && existing.updatedAt != baseUpdatedAt) {
                         return PutResult.Conflict(existing)
                     }
                     val row = RemoteDay(
@@ -1685,10 +1686,10 @@ class DiaryCoreTests {
 
             // An open day with no newer server copy is still backed up (pushed), e.g. after pressing Home.
             val openNewer = java.time.LocalDate.of(2026, 12, 3)
-            File(dirB, "entries/2026-12-03.items").writeText("open-newer")
+            File(dirB, "entries/2026-12-03.items").writeText("[ ]")
             val openPush = engineB.sync(creds, isActiveOpenDate = { it == openNewer })
             assertEquals(1, openPush.pushedDays)
-            assertEquals("open-newer", serverDays["2026-12-03"]?.itemsJson)
+            assertEquals("[ ]", serverDays["2026-12-03"]?.itemsJson)
 
             // A media download failure aborts the pull, so the next sync retries instead of leaving a hole.
             val photoDate = "2026-12-02"
@@ -1713,7 +1714,7 @@ class DiaryCoreTests {
             )
             engineA.sync(creds)
             failMediaDownload = true
-            assertThrows(java.io.IOException::class.java) { engineB.sync(creds) }
+            assertNotNull(engineB.sync(creds).firstError)
             assertFalse(File(dirB, "entries/$photoDate.items").exists())
             failMediaDownload = false
             engineB.sync(creds)
@@ -1723,10 +1724,137 @@ class DiaryCoreTests {
             File(dirA, "entries/$photoDate.items").writeText("[]")
             engineA.sync(creds)
             assertFalse(serverMedia.containsKey("media/$photoDate/photo-2.webp"))
+
+            // Review scenario: B edits OLD content offline with a later clock after A's newer edit.
+            // A's edit must survive, and B's must be kept aside rather than lost.
+            val shared = "2026-12-05"
+            fun sticker(id: String) = PaperItemsStore.encodeItemsJson(
+                listOf(PaperItem(id, PaperItemKind.STICKER, "rabbit/eating", "", 0L, 0f, 0f, 10f, 10f)),
+            )
+            val t0 = sticker("t0")
+            val fromA = sticker("from-a")
+            val fromB = sticker("from-b")
+            File(dirA, "entries/$shared.items").writeText(t0)
+            engineA.sync(creds)
+            engineB.sync(creds)
+            assertEquals(t0, File(dirB, "entries/$shared.items").readText())
+            File(dirA, "entries/$shared.items").writeText(fromA)
+            engineA.sync(creds)
+            clockB = System.currentTimeMillis() + 7_200_000L
+            File(dirB, "entries/$shared.items").apply {
+                writeText(fromB)
+                setLastModified(System.currentTimeMillis() + 7_200_000L)
+            }
+            engineB.sync(creds)
+            assertEquals(fromA, serverDays[shared]?.itemsJson)
+            assertEquals(fromA, File(dirB, "entries/$shared.items").readText())
+            val keptAside = File(dirB, "sync_conflicts/$shared").walk()
+                .filter { it.name == "$shared.items" }
+                .map { it.readText() }
+                .toList()
+            assertEquals(listOf(fromB), keptAside)
+            engineA.sync(creds)
+            assertEquals(fromA, File(dirA, "entries/$shared.items").readText())
+
+            // Items this build cannot read (a newer item kind) must not wipe the day's media.
+            val future = "2026-12-06"
+            File(dirA, "media/$future").mkdirs()
+            File(dirA, "media/$future/photo-3.webp").writeBytes(photoBytes)
+            File(dirA, "entries/$future.items").writeText(
+                PaperItemsStore.encodeItemsJson(
+                    listOf(
+                        PaperItem(
+                            id = "p3",
+                            kind = PaperItemKind.PHOTO,
+                            ref = "photo-3.webp",
+                            label = "Photo",
+                            durationMs = 0L,
+                            x = 0f,
+                            y = 0f,
+                            width = 10f,
+                            height = 10f,
+                        ),
+                    ),
+                ),
+            )
+            engineA.sync(creds)
+            engineB.sync(creds)
+            File(dirA, "entries/$future.items").writeText(
+                File(dirA, "entries/$future.items").readText().replace("\"photo\"", "\"hologram\""),
+            )
+            engineA.sync(creds)
+            assertTrue(serverMedia.containsKey("media/$future/photo-3.webp"))
+            assertNotNull(engineB.sync(creds).firstError)
+            assertArrayEquals(photoBytes, File(dirB, "media/$future/photo-3.webp").readBytes())
+
+            // Upgrade from a build without baseUpdatedAt: the cursor resets, each day learns its base,
+            // and a day edited before the upgrade with a newer timestamp still wins.
+            val dirC = Files.createTempDirectory("diary-sync-c").toFile()
+            try {
+                File(dirC, "entries").mkdirs()
+                File(dirC, "entries/$shared.items").writeText(fromA)
+                val synced = File(dirC, "entries/$shared.items")
+                File(dirC, "entries/2026-12-07.items").writeText(sticker("legacy-edit"))
+                File(dirC, "sync_meta.json").writeText(
+                    org.json.JSONObject()
+                        .put("cursor", Long.MAX_VALUE / 2)
+                        .put(
+                            "days",
+                            org.json.JSONObject()
+                                .put(
+                                    shared,
+                                    org.json.JSONObject().put("updatedAt", serverDays.getValue(shared).updatedAt)
+                                        .put("dirty", false).put("deleted", false)
+                                        .put("itemsSha256", CloudflareSyncEngine.sha256Hex(fromA.toByteArray()))
+                                        .put("fingerprint", "0:0:${synced.length()}:${synced.lastModified()}"),
+                                )
+                                .put(
+                                    "2026-12-07",
+                                    org.json.JSONObject().put("updatedAt", Long.MAX_VALUE / 4)
+                                        .put("dirty", true).put("deleted", false),
+                                ),
+                        )
+                        .toString(),
+                )
+                serverDays["2026-12-07"] = RemoteDay("2026-12-07", 1L, ++serverSeq, false, null, null, sticker("old-server"), null)
+                val engineC = CloudflareSyncEngine(dirC, transport) { System.currentTimeMillis() }
+                val upgrade = engineC.sync(creds)
+                // Only the day with an unknown item kind (from the case above) is held back.
+                assertTrue(upgrade.firstError?.message.orEmpty().contains("Unknown paper item kind"))
+                assertEquals(sticker("legacy-edit"), serverDays["2026-12-07"]?.itemsJson)
+                assertFalse(File(dirC, "sync_conflicts").exists())
+                val meta = SyncMetaStore.forDir(dirC).read()
+                assertTrue(listOf(shared, "2026-12-07").all { meta.days[it]?.baseUpdatedAt != null })
+                assertEquals(fromA, File(dirC, "entries/$shared.items").readText())
+            } finally {
+                dirC.deleteRecursively()
+            }
         } finally {
             DayState.resetForTests()
             dirA.deleteRecursively()
             dirB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun httpTransportReadsConflictBodyInsteadOfThrowing() {
+        // HttpURLConnection.getInputStream() throws for 409; the body must be read from errorStream.
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/days/2026-11-30") { exchange ->
+            val body = """{"conflict":true,"day":{"date":"2026-11-30","updatedAt":200,"syncedAt":7,""" +
+                """"deleted":false,"inkR2Key":null,"inkSha256":null,"itemsJson":"[]","itemsSha256":null}}"""
+            val bytes = body.toByteArray()
+            exchange.sendResponseHeaders(409, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val creds = SyncCredentials("http://127.0.0.1:${server.address.port}", "secret")
+            val result = HttpSyncTransport.putDay(creds, "2026-11-30", 100, false, null, null, 0L, "[]", null, 50L)
+            assertTrue(result is PutResult.Conflict)
+            assertEquals(200L, (result as PutResult.Conflict).server.updatedAt)
+        } finally {
+            server.stop(0)
         }
     }
 }

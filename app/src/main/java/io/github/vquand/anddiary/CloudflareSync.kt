@@ -3,6 +3,8 @@ package io.github.vquand.anddiary
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -99,6 +101,7 @@ internal interface SyncTransport {
         inkBytes: Long,
         itemsJson: String?,
         itemsSha256: String?,
+        baseUpdatedAt: Long?,
     ): PutResult<RemoteDay>
 
     fun uploadMedia(
@@ -211,6 +214,7 @@ internal object HttpSyncTransport : SyncTransport {
         inkBytes: Long,
         itemsJson: String?,
         itemsSha256: String?,
+        baseUpdatedAt: Long?,
     ): PutResult<RemoteDay> {
         val payload = JSONObject()
             .put("updatedAt", updatedAt)
@@ -220,13 +224,14 @@ internal object HttpSyncTransport : SyncTransport {
             .put("inkBytes", inkBytes)
             .put("itemsJson", itemsJson ?: JSONObject.NULL)
             .put("itemsSha256", itemsSha256 ?: JSONObject.NULL)
+            .put("baseUpdatedAt", baseUpdatedAt ?: JSONObject.NULL)
         val (status, json) = requestJsonAllowConflict(
             credentials,
             "PUT",
             "/v1/days/${encodeSegment(date)}",
             payload.toString(),
         )
-        return conflictOrApplied(status, parseDay(json.getJSONObject("day")))
+        return conflictOrApplied(status, parseDay(json.row("day")))
     }
 
     override fun uploadMedia(
@@ -240,7 +245,7 @@ internal object HttpSyncTransport : SyncTransport {
     ): PutResult<RemoteMedia> {
         val path = "/v1/media/${encodeSegment(date)}/${encodeSegment(filename)}?updatedAt=$updatedAt&sha256=${encodeSegment(sha256)}"
         val (status, json) = uploadBinary(credentials, path, contentType, sha256, file)
-        return conflictOrApplied(status, parseMedia(json.getJSONObject("media")))
+        return conflictOrApplied(status, parseMedia(json.row("media")))
     }
 
     override fun deleteMedia(credentials: SyncCredentials, date: String, filename: String, updatedAt: Long) {
@@ -282,7 +287,7 @@ internal object HttpSyncTransport : SyncTransport {
             "/v1/pins/${encodeSegment(date)}",
             payload.toString(),
         )
-        return conflictOrApplied(status, parsePin(json.getJSONObject("pin")))
+        return conflictOrApplied(status, parsePin(json.row("pin")))
     }
 
     override fun putSettings(
@@ -299,8 +304,11 @@ internal object HttpSyncTransport : SyncTransport {
             "/v1/settings",
             body.toString(),
         )
-        return conflictOrApplied(status, parseSettings(json.getJSONObject("settings")))
+        return conflictOrApplied(status, parseSettings(json.row("settings")))
     }
+
+    private fun JSONObject.row(name: String): JSONObject =
+        optJSONObject(name) ?: throw SyncHttpException("Server reply has no $name row")
 
     private fun <T> conflictOrApplied(status: Int, row: T): PutResult<T> =
         if (status == 409) PutResult.Conflict(row) else PutResult.Applied(row)
@@ -346,11 +354,8 @@ internal object HttpSyncTransport : SyncTransport {
                 conn.outputStream.use { it.write(bytes) }
             }
             val status = conn.responseCode
-            val stream = if (status in 200..299 || (allowConflict && status == 409)) {
-                conn.inputStream
-            } else {
-                conn.errorStream
-            }
+            // getInputStream() throws for any status >= 400, so a 409 body is only on errorStream.
+            val stream = if (status >= 400) conn.errorStream else conn.inputStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (status !in 200..299 && !(allowConflict && status == 409)) {
                 throw SyncHttpException(extractErrorMessage(status, text))
@@ -384,7 +389,7 @@ internal object HttpSyncTransport : SyncTransport {
                 }
             }
             val status = conn.responseCode
-            val stream = if (status in 200..299 || status == 409) conn.inputStream else conn.errorStream
+            val stream = if (status >= 400) conn.errorStream else conn.inputStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (status !in 200..299 && status != 409) {
                 throw SyncHttpException(extractErrorMessage(status, text))
@@ -491,6 +496,8 @@ internal data class LocalDayMeta(
     val itemsSha256: String? = null,
     /** Size and mtime of both files when the hashes were taken; unchanged means skip re-hashing. */
     val fingerprint: String? = null,
+    /** The server updatedAt this device last applied or pushed; a push based on anything else is a conflict. */
+    val baseUpdatedAt: Long? = null,
 )
 
 internal data class LocalPinMeta(
@@ -569,7 +576,10 @@ internal class SyncMetaStore private constructor(filesDir: File) {
         val text = runCatching { metaFile.readText(Charsets.UTF_8) }.getOrNull() ?: return Snapshot()
         return runCatching {
             val root = JSONObject(text)
-            val snap = Snapshot(cursor = root.optLong("cursor", 0L))
+            // Files before META_VERSION 2 have no per-day baseUpdatedAt: re-pull everything once so
+            // every day learns its server version.
+            val cursor = if (root.optInt("version", 1) < META_VERSION) 0L else root.optLong("cursor", 0L)
+            val snap = Snapshot(cursor = cursor)
             root.optJSONObject("days")?.let { daysObj ->
                 for (key in daysObj.keys()) {
                     val o = daysObj.getJSONObject(key)
@@ -580,6 +590,7 @@ internal class SyncMetaStore private constructor(filesDir: File) {
                         inkSha256 = o.optString("inkSha256", "").takeIf { it.isNotEmpty() },
                         itemsSha256 = o.optString("itemsSha256", "").takeIf { it.isNotEmpty() },
                         fingerprint = o.optString("fingerprint", "").takeIf { it.isNotEmpty() },
+                        baseUpdatedAt = if (o.has("base") && !o.isNull("base")) o.getLong("base") else null,
                     )
                 }
             }
@@ -615,7 +626,7 @@ internal class SyncMetaStore private constructor(filesDir: File) {
     }
 
     private fun writeLocked(snap: Snapshot) {
-        val root = JSONObject().put("cursor", snap.cursor)
+        val root = JSONObject().put("version", META_VERSION).put("cursor", snap.cursor)
         val daysObj = JSONObject()
         for ((date, d) in snap.days) {
             daysObj.put(
@@ -626,7 +637,8 @@ internal class SyncMetaStore private constructor(filesDir: File) {
                     .put("deleted", d.deleted)
                     .put("inkSha256", d.inkSha256 ?: JSONObject.NULL)
                     .put("itemsSha256", d.itemsSha256 ?: JSONObject.NULL)
-                    .put("fingerprint", d.fingerprint ?: JSONObject.NULL),
+                    .put("fingerprint", d.fingerprint ?: JSONObject.NULL)
+                    .put("base", d.baseUpdatedAt ?: JSONObject.NULL),
             )
         }
         root.put("days", daysObj)
@@ -668,6 +680,7 @@ internal class SyncMetaStore private constructor(filesDir: File) {
     }
 
     companion object {
+        private const val META_VERSION = 2
         private val stores = HashMap<String, SyncMetaStore>()
 
         fun forDir(filesDir: File): SyncMetaStore = synchronized(stores) {
@@ -713,6 +726,8 @@ internal class CloudflareSyncEngine(
     private val filesDir: File,
     private val transport: SyncTransport = HttpSyncTransport,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    /** Called after a pulled day is written to disk, so an attached sheet can reload it. */
+    private val onDayApplied: (LocalDate) -> Unit = {},
 ) {
     private val entriesDir = File(filesDir, "entries")
     private val pinsDir = File(filesDir, "pins")
@@ -733,6 +748,7 @@ internal class CloudflareSyncEngine(
                 deleted = deleted,
                 inkSha256 = if (deleted) null else prev?.inkSha256,
                 itemsSha256 = if (deleted) null else prev?.itemsSha256,
+                baseUpdatedAt = prev?.baseUpdatedAt,
             )
         }
     }
@@ -841,8 +857,7 @@ internal class CloudflareSyncEngine(
                             updatedAt = maxOf(now, prev.updatedAt + 1L),
                             dirty = true,
                             deleted = true,
-                            inkSha256 = null,
-                            itemsSha256 = null,
+                            baseUpdatedAt = prev.baseUpdatedAt,
                         )
                     }
                 } else if (prev.deleted || prev.inkSha256 != inkHash || prev.itemsSha256 != itemsHash) {
@@ -853,6 +868,7 @@ internal class CloudflareSyncEngine(
                         inkSha256 = inkHash,
                         itemsSha256 = itemsHash,
                         fingerprint = fingerprint,
+                        baseUpdatedAt = prev.baseUpdatedAt,
                     )
                 } else if (prev.fingerprint != fingerprint) {
                     snap.days[dateStr] = prev.copy(fingerprint = fingerprint)
@@ -927,20 +943,37 @@ internal class CloudflareSyncEngine(
         var pushedPins = 0
         var pushedSettings = false
 
+        // Each item is isolated: one failing day or push (e.g. an oversized video) must not block the rest.
+        var firstError: Exception? = null
+        fun attempt(block: () -> Unit) {
+            try {
+                block()
+            } catch (error: Exception) {
+                if (firstError == null) firstError = error
+            }
+        }
+
         val changes = transport.fetchChanges(credentials, metaStore.peek { it.cursor })
         var holdCursorBefore = Long.MAX_VALUE
 
         for (remoteDay in changes.days) {
             val date = SyncUrlValidator.parseCanonicalDate(remoteDay.date) ?: continue
             val local = metaStore.peek { it.days[remoteDay.date] }
-            if (local == null || remoteDay.updatedAt > local.updatedAt) {
-                if (isActiveOpenDate(date)) {
-                    holdCursorBefore = minOf(holdCursorBefore, remoteDay.syncedAt)
-                    continue
+            // This exact server version is already here (applied earlier, or our own push coming back).
+            if (local != null && remoteDay.updatedAt == local.baseUpdatedAt) continue
+            // Unknown base (state from an older build): decide once by timestamp, so edits made before
+            // the upgrade and not yet pushed are not lost. The push then carries the learned base.
+            if (local != null && local.baseUpdatedAt == null && local.dirty && local.updatedAt >= remoteDay.updatedAt) {
+                metaStore.update(durable = false) { snap ->
+                    snap.days[remoteDay.date]?.let { snap.days[remoteDay.date] = it.copy(baseUpdatedAt = remoteDay.updatedAt) }
                 }
-                applyRemoteDay(credentials, date, remoteDay)
-                pulledDays++
+                continue
             }
+            // Any other server version wins; unsynced local edits are copied to sync_conflicts/ first.
+            // A day that is open, or fails (offline, unreadable items), holds the cursor and retries.
+            var applied = false
+            attempt { applied = applyRemoteDay(credentials, date, remoteDay, isActiveOpenDate) }
+            if (applied) pulledDays++ else holdCursorBefore = minOf(holdCursorBefore, remoteDay.syncedAt)
         }
 
         for (remotePin in changes.pins) {
@@ -972,16 +1005,6 @@ internal class CloudflareSyncEngine(
             }
         }
 
-        // Each push is isolated: one failing item (e.g. an oversized video) must not block the rest.
-        var firstError: Exception? = null
-        fun attempt(block: () -> Unit) {
-            try {
-                block()
-            } catch (error: Exception) {
-                if (firstError == null) firstError = error
-            }
-        }
-
         val dirtyDays = metaStore.read().days.entries
             .filter { it.value.dirty }
             .map { it.key to it.value }
@@ -990,7 +1013,7 @@ internal class CloudflareSyncEngine(
             // The open sheet holds this day in memory, so a losing push must not overwrite it on disk;
             // it stays dirty and resolves (with a conflict backup) once the sheet closes.
             attempt {
-                when (pushDay(credentials, date, dayMeta, applyOnConflict = !isActiveOpenDate(date))) {
+                when (pushDay(credentials, date, dayMeta, isActiveOpenDate)) {
                     PushOutcome.PUSHED -> pushedDays++
                     PushOutcome.PULLED -> pulledDays++
                     PushOutcome.HELD -> Unit
@@ -1046,131 +1069,160 @@ internal class CloudflareSyncEngine(
     private fun fingerprintOf(inkFile: File, itemsFile: File): String =
         "${inkFile.length()}:${inkFile.lastModified()}:${itemsFile.length()}:${itemsFile.lastModified()}"
 
-    private fun applyRemoteDay(credentials: SyncCredentials, date: LocalDate, remote: RemoteDay) {
+    /**
+     * Writes a server version of a day to disk. Returns false, leaving the disk untouched, when the
+     * day is open on screen; throws when it cannot be applied safely (offline, missing ink, item
+     * kinds this build cannot read). Either way the caller holds the cursor so it is retried.
+     */
+    private fun applyRemoteDay(
+        credentials: SyncCredentials,
+        date: LocalDate,
+        remote: RemoteDay,
+        isActiveOpenDate: (LocalDate) -> Boolean,
+    ): Boolean {
+        if (isActiveOpenDate(date)) return false
         val dateStr = date.toString()
         val inkFile = File(entriesDir, "$dateStr.ink")
         val itemsFile = File(entriesDir, "$dateStr.items")
         val dayMediaDir = File(mediaRootDir, dateStr)
-
-        // Last write wins, but unsynced local edits are copied aside first instead of being lost.
-        if (metaStore.peek { it.days[dateStr] }?.dirty == true) {
-            backupLocalDay(date, inkFile, itemsFile, dayMediaDir)
-        }
+        val state = DayState.of(date)
 
         if (remote.deleted || (remote.inkR2Key == null && remote.itemsJson.isNullOrEmpty())) {
-            DayState.of(date).lock.withLock {
+            state.lock.withLock {
+                if (isActiveOpenDate(date)) return false
+                backupIfLocallyChanged(date, inkFile, itemsFile, dayMediaDir)
                 if (inkFile.exists()) inkFile.delete()
                 if (itemsFile.exists()) itemsFile.delete()
                 if (dayMediaDir.isDirectory) dayMediaDir.deleteRecursively()
-                DayState.of(date).clearGen.incrementAndGet()
-                DayState.of(date).diskRev.incrementAndGet()
+                state.clearGen.incrementAndGet()
+                state.diskRev.incrementAndGet()
             }
             metaStore.update(durable = false) { snap ->
                 snap.days[dateStr] = LocalDayMeta(
                     updatedAt = remote.updatedAt,
                     dirty = false,
                     deleted = true,
+                    baseUpdatedAt = remote.updatedAt,
                 )
                 snap.media.keys.removeAll { it.startsWith("$dateStr/") }
             }
-            return
+            onDayApplied(date)
+            return true
         }
+
+        // Unknown item kinds (a newer app version) throw here, before anything is downloaded or deleted.
+        val itemsList = remote.itemsJson?.let { PaperItemsStore.decodeItemsJson(it) } ?: emptyList()
 
         val currentMeta = metaStore.peek { it.days[dateStr] }
         val inkTmp = if (remote.inkR2Key != null && remote.inkSha256 != currentMeta?.inkSha256) {
             val tmp = File(entriesDir, "$dateStr.ink.sync.tmp")
-            val ok = transport.downloadDayInk(credentials, dateStr, tmp)
-            if (!ok) {
+            if (!transport.downloadDayInk(credentials, dateStr, tmp)) {
                 tmp.delete()
-                null
-            } else {
-                tmp
+                throw SyncHttpException("Ink for $dateStr is missing on the server")
             }
+            tmp
         } else {
             null
         }
 
-        val itemsList = remote.itemsJson?.let { runCatching { PaperItemsStore.decodeItemsJson(it) }.getOrNull() }
-            ?: emptyList()
-
-        // Download referenced media before committing .items so the page renders cleanly.
-        // Network or checksum errors throw and abort the sync before the cursor moves, so it retries.
-        val referencedRefs = LinkedHashSet<String>()
-        for (item in itemsList) {
-            if (!isMediaBackedKind(item.kind)) continue
-            if (!SyncUrlValidator.isSafeFilename(item.ref)) continue
-            referencedRefs.add(item.ref)
-            val localFile = File(dayMediaDir, item.ref)
-            if (localFile.isFile) continue
-            val tmpMedia = File(dayMediaDir, "${item.ref}.sync.tmp")
-            try {
-                if (!transport.downloadMedia(credentials, dateStr, item.ref, tmpMedia) || !tmpMedia.isFile) {
-                    continue // 404: the uploader never sent it (e.g. over the size limit).
-                }
-                val mediaSha = sha256File(tmpMedia)
-                if (!tmpMedia.renameTo(localFile)) {
-                    tmpMedia.copyTo(localFile, overwrite = true)
-                }
-                metaStore.update(durable = false) { snap ->
-                    snap.media["$dateStr/${item.ref}"] = LocalMediaMeta(sha256 = mediaSha, uploaded = true)
-                }
-            } finally {
-                tmpMedia.delete()
-            }
-        }
-
-        val appliedInkHash: String?
-        val appliedItemsHash: String?
-        val fingerprint: String
-        DayState.of(date).lock.withLock {
-            if (remote.inkR2Key == null) {
-                if (inkFile.exists()) inkFile.delete()
-                appliedInkHash = null
-            } else if (inkTmp != null) {
-                entriesDir.mkdirs()
-                if (!inkTmp.renameTo(inkFile)) {
-                    inkTmp.copyTo(inkFile, overwrite = true)
-                    inkTmp.delete()
-                }
-                appliedInkHash = sha256File(inkFile)
-            } else {
-                appliedInkHash = if (inkFile.isFile) sha256File(inkFile) else null
-            }
-
-            if (remote.itemsJson.isNullOrEmpty()) {
-                if (itemsFile.exists()) itemsFile.delete()
-                appliedItemsHash = null
-            } else {
-                val bytes = remote.itemsJson.toByteArray(Charsets.UTF_8)
-                SyncMetaStore.writeBytesAtomically(itemsFile, bytes)
-                appliedItemsHash = sha256Hex(bytes)
-            }
-
-            if (dayMediaDir.isDirectory) {
-                dayMediaDir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name !in referencedRefs && !f.name.endsWith(".tmp")) {
-                        f.delete()
+        try {
+            // Download referenced media before committing .items so the page renders cleanly.
+            // Network or checksum errors throw; a 404 means the uploader never sent it (over the size limit).
+            val referencedRefs = LinkedHashSet<String>()
+            for (item in itemsList) {
+                if (!isMediaBackedKind(item.kind)) continue
+                if (!SyncUrlValidator.isSafeFilename(item.ref)) continue
+                referencedRefs.add(item.ref)
+                val localFile = File(dayMediaDir, item.ref)
+                if (localFile.isFile) continue
+                val tmpMedia = File(dayMediaDir, "${item.ref}.sync.tmp")
+                try {
+                    if (!transport.downloadMedia(credentials, dateStr, item.ref, tmpMedia) || !tmpMedia.isFile) {
+                        continue
                     }
+                    val mediaSha = sha256File(tmpMedia)
+                    if (!tmpMedia.renameTo(localFile)) {
+                        tmpMedia.copyTo(localFile, overwrite = true)
+                    }
+                    metaStore.update(durable = false) { snap ->
+                        snap.media["$dateStr/${item.ref}"] = LocalMediaMeta(sha256 = mediaSha, uploaded = true)
+                    }
+                } finally {
+                    tmpMedia.delete()
                 }
-                if (dayMediaDir.list().isNullOrEmpty()) {
+            }
+
+            val appliedInkHash: String?
+            val appliedItemsHash: String?
+            val fingerprint: String
+            state.lock.withLock {
+                // Re-checked under the lock: the user may have opened the day while we downloaded.
+                if (isActiveOpenDate(date)) return false
+                backupIfLocallyChanged(date, inkFile, itemsFile, dayMediaDir)
+                if (remote.inkR2Key == null) {
+                    if (inkFile.exists()) inkFile.delete()
+                    appliedInkHash = null
+                } else if (inkTmp != null) {
+                    entriesDir.mkdirs()
+                    if (!inkTmp.renameTo(inkFile)) {
+                        inkTmp.copyTo(inkFile, overwrite = true)
+                    }
+                    appliedInkHash = sha256File(inkFile)
+                } else {
+                    appliedInkHash = if (inkFile.isFile) sha256File(inkFile) else null
+                }
+
+                if (remote.itemsJson.isNullOrEmpty()) {
+                    if (itemsFile.exists()) itemsFile.delete()
+                    appliedItemsHash = null
+                } else {
+                    val bytes = remote.itemsJson.toByteArray(Charsets.UTF_8)
+                    SyncMetaStore.writeBytesAtomically(itemsFile, bytes)
+                    appliedItemsHash = sha256Hex(bytes)
+                }
+
+                // Same rule as MediaPrune: keep referenced files, and files an import or contour save
+                // still in flight has protected.
+                val keep = referencedRefs + state.protectedSnapshot()
+                dayMediaDir.listFiles()?.forEach { f ->
+                    val temp = f.name.endsWith(".tmp") || f.name.endsWith(".new") || f.name.endsWith(".bak")
+                    if (f.isFile && f.name !in keep && !temp) f.delete()
+                }
+                if (dayMediaDir.isDirectory && dayMediaDir.list().isNullOrEmpty()) {
                     dayMediaDir.delete()
                 }
+                fingerprint = fingerprintOf(inkFile, itemsFile)
+                state.diskRev.incrementAndGet()
             }
-            fingerprint = fingerprintOf(inkFile, itemsFile)
-            DayState.of(date).diskRev.incrementAndGet()
-        }
 
-        metaStore.update(durable = false) { snap ->
-            snap.days[dateStr] = LocalDayMeta(
-                updatedAt = remote.updatedAt,
-                dirty = false,
-                deleted = false,
-                inkSha256 = appliedInkHash,
-                itemsSha256 = appliedItemsHash,
-                fingerprint = fingerprint,
-            )
-            snap.media.keys.removeAll { it.startsWith("$dateStr/") && it.removePrefix("$dateStr/") !in referencedRefs }
+            metaStore.update(durable = false) { snap ->
+                snap.days[dateStr] = LocalDayMeta(
+                    updatedAt = remote.updatedAt,
+                    dirty = false,
+                    deleted = false,
+                    inkSha256 = appliedInkHash,
+                    itemsSha256 = appliedItemsHash,
+                    fingerprint = fingerprint,
+                    baseUpdatedAt = remote.updatedAt,
+                )
+                snap.media.keys.removeAll { it.startsWith("$dateStr/") && it.removePrefix("$dateStr/") !in referencedRefs }
+            }
+            onDayApplied(date)
+            return true
+        } finally {
+            inkTmp?.delete()
         }
+    }
+
+    /**
+     * Copies the day aside before a server version replaces it, when the disk holds anything this
+     * device has not synced: a dirty mark, or a write (e.g. a background merge) not yet marked.
+     * Caller holds the day lock.
+     */
+    private fun backupIfLocallyChanged(date: LocalDate, inkFile: File, itemsFile: File, dayMediaDir: File) {
+        val meta = metaStore.peek { it.days[date.toString()] }
+        val changed = meta == null || meta.dirty || meta.fingerprint != fingerprintOf(inkFile, itemsFile)
+        if (changed) backupLocalDay(date, inkFile, itemsFile, dayMediaDir)
     }
 
     /** Copies a day's files to `sync_conflicts/<date>/<timestamp>/`, outside the calendar's `entries/` scan. */
@@ -1197,7 +1249,7 @@ internal class CloudflareSyncEngine(
         credentials: SyncCredentials,
         date: LocalDate,
         dayMeta: LocalDayMeta,
-        applyOnConflict: Boolean,
+        isActiveOpenDate: (LocalDate) -> Boolean,
     ): PushOutcome {
         val dateStr = date.toString()
         val inkFile = File(entriesDir, "$dateStr.ink")
@@ -1236,6 +1288,7 @@ internal class CloudflareSyncEngine(
                 inkBytes = 0L,
                 itemsJson = null,
                 itemsSha256 = null,
+                baseUpdatedAt = dayMeta.baseUpdatedAt,
             )
             return when (res) {
                 is PutResult.Applied -> {
@@ -1244,19 +1297,21 @@ internal class CloudflareSyncEngine(
                             updatedAt = res.row.updatedAt,
                             dirty = false,
                             deleted = true,
+                            baseUpdatedAt = res.row.updatedAt,
                         )
                         snap.media.keys.removeAll { it.startsWith("$dateStr/") }
                     }
                     PushOutcome.PUSHED
                 }
-                is PutResult.Conflict -> resolveConflict(credentials, date, res.server, applyOnConflict)
+                is PutResult.Conflict -> resolveConflict(credentials, date, res.server, isActiveOpenDate)
             }
         }
 
-        // Upload referenced media files before committing day metadata.
+        // Upload referenced media files before committing day metadata. Items this build cannot read
+        // (null) are still pushed as-is, but then no media is uploaded or treated as removed.
+        val items = itemsText?.let { runCatching { PaperItemsStore.decodeItemsJson(it) }.getOrNull() }
         val referencedRefs = LinkedHashSet<String>()
-        if (itemsText != null) {
-            val items = runCatching { PaperItemsStore.decodeItemsJson(itemsText) }.getOrDefault(emptyList())
+        if (items != null) {
             val currentMediaMeta = metaStore.read().media
             for (item in items) {
                 if (!isMediaBackedKind(item.kind)) continue
@@ -1307,12 +1362,17 @@ internal class CloudflareSyncEngine(
             inkBytes = inkBytes,
             itemsJson = itemsText,
             itemsSha256 = itemsSha,
+            baseUpdatedAt = dayMeta.baseUpdatedAt,
         )
         return when (res) {
             is PutResult.Applied -> {
                 // Media this day no longer uses (a removed photo) is deleted on the server too.
-                val orphans = metaStore.read().media.keys
-                    .filter { it.startsWith("$dateStr/") && it.removePrefix("$dateStr/") !in referencedRefs }
+                val orphans = if (itemsText != null && items == null) {
+                    emptyList()
+                } else {
+                    metaStore.read().media.keys
+                        .filter { it.startsWith("$dateStr/") && it.removePrefix("$dateStr/") !in referencedRefs }
+                }
                 for (key in orphans) {
                     transport.deleteMedia(credentials, dateStr, key.removePrefix("$dateStr/"), dayMeta.updatedAt)
                 }
@@ -1324,25 +1384,24 @@ internal class CloudflareSyncEngine(
                         inkSha256 = inkSha,
                         itemsSha256 = itemsSha,
                         fingerprint = fingerprint,
+                        baseUpdatedAt = res.row.updatedAt,
                     )
                     orphans.forEach { snap.media.remove(it) }
                 }
                 PushOutcome.PUSHED
             }
-            is PutResult.Conflict -> resolveConflict(credentials, date, res.server, applyOnConflict)
+            is PutResult.Conflict -> resolveConflict(credentials, date, res.server, isActiveOpenDate)
         }
     }
 
+    /** The server changed since this device's base: its version wins and local edits go to sync_conflicts/. */
     private fun resolveConflict(
         credentials: SyncCredentials,
         date: LocalDate,
         server: RemoteDay,
-        apply: Boolean,
-    ): PushOutcome {
-        if (!apply) return PushOutcome.HELD
-        applyRemoteDay(credentials, date, server)
-        return PushOutcome.PULLED
-    }
+        isActiveOpenDate: (LocalDate) -> Boolean,
+    ): PushOutcome =
+        if (applyRemoteDay(credentials, date, server, isActiveOpenDate)) PushOutcome.PULLED else PushOutcome.HELD
 
     private fun applyRemotePin(date: LocalDate, remote: RemotePin) {
         val dateStr = date.toString()
@@ -1567,6 +1626,7 @@ internal object CloudflareSyncManager {
     private var syncingNow = false
 
     private var pendingDebounce: ScheduledFuture<*>? = null
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     fun setActiveOpenDate(date: LocalDate?) {
         activeOpenDate = date
@@ -1663,7 +1723,10 @@ internal object CloudflareSyncManager {
         // would block the UI thread in scheduleDebouncedSync for the whole network round-trip.
         syncingNow = true
         try {
-            val outcome = CloudflareSyncEngine(appContext.filesDir).sync(
+            val outcome = CloudflareSyncEngine(
+                filesDir = appContext.filesDir,
+                onDayApplied = { date -> mainHandler.post { InkSheet.DiskEvents.dayChanged(date) } },
+            ).sync(
                 credentials = creds,
                 isActiveOpenDate = { date -> activeOpenDate == date },
             )
