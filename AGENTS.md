@@ -78,7 +78,7 @@ Shipped on the writing page:
 - Stickers, photo, video, audio, and hanzi cards as paper items.
 - Select: freehand lasso over ink and items, drag to move, corner handle to resize with the aspect ratio locked (audio has no resize handle), delete handle. Two fingers rotate, pinch-scale, and pan the selection. Item `rotation` is stored in `.items`. Tap an audio clip to play it on the page, a video to open it in a dialog, or a hanzi card to practice.
 - **Save selection** writes the current selection to `Pictures/Diary` as PNG, JPEG, or WebP. Imported photos are re-encoded as WebP.
-- The page is one ruled sheet, about two viewports tall. `sheetHeight` is `height * 2`, and a resize keeps it from shrinking. It does not grow as you write. Horizontal guides are drawn every 32dp. There is no paper-template picker and no multi-section page.
+- The page is one ruled sheet that grows as you write: `sheetHeight` is at least `height * 2` and always leaves one blank viewport below the lowest saved stroke or item. Its width is the widest view seen this process (so a landscape page can be panned in portrait) or the saved content's right edge. One finger scrolls vertically. With no selection, two fingers pan both ways and pinch-zoom (down to fitting the sheet width, up to 4x); with a selection, two fingers transform the selection instead. `panX`, `offset`, and `zoom` map view to paper coordinates (`toPaperX`/`toPaperY`); paper coordinates are what `.ink` and `.items` store. Zoom and pan reset when the day changes. Horizontal guides are drawn every 32dp. There is no paper-template picker and no multi-section page.
 - **Delete this diary** clears that day's ink, items, and copied media after confirmation. It does not remove the calendar pin.
 
 Shipped around the page:
