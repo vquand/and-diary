@@ -71,7 +71,8 @@ internal object MediaPrune {
                 if (item.kind == PaperItemKind.PHOTO ||
                     item.kind == PaperItemKind.VIDEO ||
                     item.kind == PaperItemKind.AUDIO ||
-                    item.kind == PaperItemKind.CONTOUR
+                    item.kind == PaperItemKind.CONTOUR ||
+                    item.kind == PaperItemKind.SONG
                 ) {
                     keep.add(item.ref)
                 }

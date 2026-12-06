@@ -22,7 +22,7 @@ internal object BackgroundItemSaveLogic {
         } else {
             existing.map { current ->
                 if (current.id == existingItemId) {
-                    current.copy(ref = newItem.ref, label = newItem.label, durationMs = newItem.durationMs)
+                    current.copy(ref = newItem.ref, label = newItem.label, durationMs = newItem.durationMs, score = newItem.score)
                 } else {
                     current
                 }

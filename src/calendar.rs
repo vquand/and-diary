@@ -152,7 +152,8 @@ fn object_has_completed_hanzi(body: &str) -> bool {
         if chars.next_if_eq(&'"').is_some() {
             let value = read_json_string(&mut chars);
             if key == "kind" {
-                is_hanzi = value == "hanzi";
+                // A practiced song card counts as Chinese writing practice too.
+                is_hanzi = value == "hanzi" || value == "song";
             }
         } else if chars.next_if_eq(&'{').is_some() {
             skip_nested(&mut chars, '{', '}');
@@ -239,6 +240,8 @@ mod tests {
         assert!(!has_completed_hanzi(
             r#"[{"kind":"photo","label":"\"kind\":\"hanzi\",\"score\":99","ref":"a.webp","score":0}]"#
         ));
+        assert!(has_completed_hanzi(r#"[{"kind":"song","ref":"a.song.json","score":72}]"#));
+        assert!(!has_completed_hanzi(r#"[{"kind":"song","ref":"a.song.json","score":0}]"#));
         assert!(!has_completed_hanzi(
             r#"[{"kind":"hanzi","label":"x\"score\":99","ref":"永","score":0}]"#
         ));

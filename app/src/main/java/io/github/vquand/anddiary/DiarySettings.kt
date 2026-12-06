@@ -27,6 +27,7 @@ internal enum class DiaryPlugin(val bit: Int) {
     HANZI(1 shl 0),
     CONTOUR_3D(1 shl 1),
     WASHI_TAPE(1 shl 2),
+    SONG(1 shl 3),
 }
 
 internal data class DiaryPalette(

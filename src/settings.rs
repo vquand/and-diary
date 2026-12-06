@@ -211,15 +211,17 @@ pub enum DiaryPlugin {
     Hanzi,
     Contour3d,
     WashiTape,
+    Song,
 }
 
 impl DiaryPlugin {
     #[cfg(target_os = "android")]
-    pub const ALL: [Self; 3] = [Self::Hanzi, Self::Contour3d, Self::WashiTape];
+    pub const ALL: [Self; 4] = [Self::Hanzi, Self::Contour3d, Self::WashiTape, Self::Song];
 
     pub const BIT_HANZI: i32 = 1 << 0;
     pub const BIT_CONTOUR_3D: i32 = 1 << 1;
     pub const BIT_WASHI_TAPE: i32 = 1 << 2;
+    pub const BIT_SONG: i32 = 1 << 3;
 
     #[cfg(target_os = "android")]
     pub fn id(self) -> &'static str {
@@ -227,6 +229,7 @@ impl DiaryPlugin {
             Self::Hanzi => "plugin_hanzi",
             Self::Contour3d => "plugin_contour",
             Self::WashiTape => "plugin_washi_tape",
+            Self::Song => "plugin_song",
         }
     }
 
@@ -236,6 +239,7 @@ impl DiaryPlugin {
             Self::Hanzi => "Chinese word everyday",
             Self::Contour3d => "Contour line 3D",
             Self::WashiTape => "Washi tape",
+            Self::Song => "Chinese song writing",
         }
     }
 
@@ -245,6 +249,7 @@ impl DiaryPlugin {
             Self::Hanzi => "Load daily Hanzi stroke-practice cards in the day toolbox",
             Self::Contour3d => "Draw 2D contour maps and render them as smooth or block 3D terrain",
             Self::WashiTape => "Pull and place decorative patterned Japanese washi tape strips on the page",
+            Self::Song => "Search a song on lrclib.net and write its lyrics stroke by stroke",
         }
     }
 }
@@ -257,6 +262,7 @@ pub struct AppSettings {
     pub plugin_hanzi: bool,
     pub plugin_contour: bool,
     pub plugin_washi_tape: bool,
+    pub plugin_song: bool,
 }
 
 impl Default for AppSettings {
@@ -268,6 +274,7 @@ impl Default for AppSettings {
             plugin_hanzi: true,
             plugin_contour: false,
             plugin_washi_tape: false,
+            plugin_song: false,
         }
     }
 }
@@ -278,6 +285,7 @@ impl AppSettings {
             DiaryPlugin::Hanzi => self.plugin_hanzi,
             DiaryPlugin::Contour3d => self.plugin_contour,
             DiaryPlugin::WashiTape => self.plugin_washi_tape,
+            DiaryPlugin::Song => self.plugin_song,
         }
     }
 
@@ -286,6 +294,7 @@ impl AppSettings {
             DiaryPlugin::Hanzi => self.plugin_hanzi = !self.plugin_hanzi,
             DiaryPlugin::Contour3d => self.plugin_contour = !self.plugin_contour,
             DiaryPlugin::WashiTape => self.plugin_washi_tape = !self.plugin_washi_tape,
+            DiaryPlugin::Song => self.plugin_song = !self.plugin_song,
         }
     }
 
@@ -299,6 +308,9 @@ impl AppSettings {
         }
         if self.plugin_washi_tape {
             mask |= DiaryPlugin::BIT_WASHI_TAPE;
+        }
+        if self.plugin_song {
+            mask |= DiaryPlugin::BIT_SONG;
         }
         mask
     }
@@ -403,6 +415,11 @@ pub fn load(path: &Path) -> AppSettings {
                     settings.plugin_washi_tape = enabled;
                 }
             }
+            "plugin_song" => {
+                if let Some(enabled) = parse_bool(value) {
+                    settings.plugin_song = enabled;
+                }
+            }
             _ => {}
         }
     }
@@ -430,6 +447,7 @@ pub fn save(path: &Path, settings: AppSettings) -> io::Result<()> {
         writeln!(file, "plugin_hanzi={}", settings.plugin_hanzi)?;
         writeln!(file, "plugin_contour={}", settings.plugin_contour)?;
         writeln!(file, "plugin_washi_tape={}", settings.plugin_washi_tape)?;
+        writeln!(file, "plugin_song={}", settings.plugin_song)?;
         file.sync_all()?;
         fs::rename(&staged, path)
     })();
@@ -457,6 +475,7 @@ mod tests {
             plugin_hanzi: true,
             plugin_contour: false,
             plugin_washi_tape: false,
+            plugin_song: false,
         };
         save(&path, updated).unwrap();
         assert_eq!(load(&path), updated);
@@ -468,6 +487,7 @@ mod tests {
             plugin_hanzi: false,
             plugin_contour: true,
             plugin_washi_tape: true,
+            plugin_song: true,
         };
         save(&path, updated).unwrap();
         assert_eq!(load(&path), updated);
@@ -501,6 +521,10 @@ mod tests {
             settings.plugins_mask(),
             DiaryPlugin::BIT_HANZI | DiaryPlugin::BIT_CONTOUR_3D | DiaryPlugin::BIT_WASHI_TAPE
         );
+
+        assert!(!settings.is_plugin_enabled(DiaryPlugin::Song));
+        settings.toggle_plugin(DiaryPlugin::Song);
+        assert_eq!(settings.plugins_mask() & DiaryPlugin::BIT_SONG, DiaryPlugin::BIT_SONG);
     }
 
     #[test]
