@@ -68,12 +68,7 @@ internal object MediaPrune {
             val protected = state.protectedSnapshot()
             val keep = HashSet<String>(items.size + protected.size + retained.size)
             for (item in items) {
-                if (item.kind == PaperItemKind.PHOTO ||
-                    item.kind == PaperItemKind.VIDEO ||
-                    item.kind == PaperItemKind.AUDIO ||
-                    item.kind == PaperItemKind.CONTOUR ||
-                    item.kind == PaperItemKind.SONG
-                ) {
+                if (item.kind.isMediaBacked) {
                     keep.add(item.ref)
                 }
             }

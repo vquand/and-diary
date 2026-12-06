@@ -3,25 +3,25 @@
 
 Usage:
     curl -LO https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.zip && unzip cedict_1_0_ts_utf-8_mdbg.zip
-    curl -LO https://raw.githubusercontent.com/skishore/makemeahanzi/master/dictionary.txt
-    python3 tools/import_pinyin.py cedict_ts.u8 dictionary.txt
+    curl -LO https://www.unicode.org/Public/UCD/latest/ucd/Unihan.zip && unzip Unihan.zip -d unihan
+    python3 tools/import_pinyin.py cedict_ts.u8 unihan
 
 Output: one line per headword (1-4 Han characters, simplified and traditional),
 `word<TAB>syl syl ...` with tone marks. The app matches the longest word first, so
 polyphones in known words (银行 háng) get their reading in context. A lone character
-uses Make Me a Hanzi's first reading unless CHAR_OVERRIDES says otherwise.
-Licenses: CC-CEDICT is CC BY-SA 4.0, dictionary.txt is LGPL-3.0; see assets/hanzi/PINYIN_LICENSE.txt.
+uses Unihan's kMandarin (customary reading first) unless CHAR_OVERRIDES says otherwise.
+Licenses: CC-CEDICT is CC BY-SA 4.0, Unihan is Unicode License v3; see assets/hanzi/PINYIN_LICENSE.txt.
 """
 
 import gzip
-import json
 import re
 import sys
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "assets" / "hanzi" / "pinyin.txt.gz"
+STROKES = OUT.with_name("strokes.txt.gz")
 
-# Lone-character readings where Make Me a Hanzi's first reading is the rarer one in song lyrics.
+# Lone-character readings where Unihan's first reading is the rarer one in song lyrics.
 CHAR_OVERRIDES = {
     "长": "cháng", "長": "cháng",
     "只": "zhǐ", "隻": "zhī",
@@ -56,7 +56,7 @@ def is_han(word: str) -> bool:
     return all("㐀" <= c <= "鿿" or "豈" <= c <= "﫿" for c in word)
 
 
-def main(cedict: Path, mmah: Path) -> None:
+def main(cedict: Path, unihan: Path) -> None:
     words: dict[str, tuple[str, bool]] = {}
     line_re = re.compile(r"(\S+) (\S+) \[([^\]]+)\] /(.*)/")
     for line in cedict.open(encoding="utf-8"):
@@ -78,10 +78,15 @@ def main(cedict: Path, mmah: Path) -> None:
             if current is None or (current[1] and not weak):
                 words[word] = (" ".join(syllables), weak)
 
-    for line in mmah.open(encoding="utf-8"):
-        entry = json.loads(line)
-        if entry.get("pinyin"):
-            words[entry["character"]] = (entry["pinyin"][0], False)
+    # Only characters the app can draw; Unihan lists tens of thousands more.
+    with gzip.open(STROKES, "rt", encoding="utf-8") as src:
+        drawable = {line.split("\t", 1)[0] for line in src}
+    for line in (unihan / "Unihan_Readings.txt").open(encoding="utf-8"):
+        cp, key, value = (line.rstrip("\n").split("\t", 2) + ["", ""])[:3]
+        if key == "kMandarin" and cp.startswith("U+"):
+            char = chr(int(cp[2:], 16))
+            if char in drawable:
+                words[char] = (value.split()[0], False)
     for char, reading in CHAR_OVERRIDES.items():
         words[char] = (reading, False)
 

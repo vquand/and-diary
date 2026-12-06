@@ -1,6 +1,5 @@
 package io.github.vquand.anddiary
 
-import android.os.Build
 import android.util.Log
 import android.view.MotionEvent
 
@@ -37,10 +36,9 @@ internal class PalmGuard(private val density: Float) {
         if (event.getToolType(index) != MotionEvent.TOOL_TYPE_FINGER) return false
         val sinceStylus = event.eventTime - lastStylusAt
         val majorDp = event.getTouchMajor(index) / density
-        val canceled = Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0
         // A hover exit can go missing (pen leaves while the view is detached); stale hover expires.
         val hoverLive = hovering && sinceStylus < HOVER_STALE_MS
-        val palm = hoverLive || sinceStylus < STYLUS_GRACE_MS || majorDp > PALM_MAJOR_DP || canceled
+        val palm = hoverLive || sinceStylus < STYLUS_GRACE_MS || majorDp > PALM_MAJOR_DP
         if (BuildConfig.DEBUG) {
             Log.d(
                 TAG,
@@ -58,5 +56,22 @@ internal class PalmGuard(private val density: Float) {
         const val HOVER_STALE_MS = 2_000L
         // A fingertip reports roughly 6-15dp; the side of a hand is far wider.
         const val PALM_MAJOR_DP = 40f
+    }
+}
+
+/** Samsung One UI sends custom MotionEvent actions while the S Pen side button is held. */
+internal object SamsungPen {
+    const val ACTION_PEN_DOWN = 211
+    const val ACTION_PEN_UP = 212
+    const val ACTION_PEN_MOVE = 213
+    const val ACTION_PEN_CANCEL = 214
+
+    /** [MotionEvent.getActionMasked] with the side-button actions mapped to the standard ones. */
+    fun action(event: MotionEvent): Int = when (event.actionMasked) {
+        ACTION_PEN_DOWN -> MotionEvent.ACTION_DOWN
+        ACTION_PEN_MOVE -> MotionEvent.ACTION_MOVE
+        ACTION_PEN_UP -> MotionEvent.ACTION_UP
+        ACTION_PEN_CANCEL -> MotionEvent.ACTION_CANCEL
+        else -> event.actionMasked
     }
 }

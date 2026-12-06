@@ -1,7 +1,7 @@
-Stroke data in strokes.txt.gz is derived from graphics.txt of Make Me a Hanzi
+Stroke data in strokes.txt.gz (medians) and outlines.bin.gz (filled outlines) is derived from graphics.txt of Make Me a Hanzi
 (https://github.com/skishore/makemeahanzi), itself derived from Arphic PL KaitiM GB
 and Arphic PL UKai. It is redistributed under the Arphic Public License below.
-Regenerate with tools/import_hanzi_strokes.py.
+Regenerate with tools/import_hanzi_strokes.py and tools/import_hanzi_outlines.py.
 
 ARPHIC PUBLIC LICENSE
 

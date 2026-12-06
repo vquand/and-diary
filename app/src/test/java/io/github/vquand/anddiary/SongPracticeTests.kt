@@ -22,8 +22,18 @@ class SongPracticeTests {
 
     @Test
     fun cleanKeepsDuetAndDialogueLines() {
-        val text = "作词：某人\n男：雪侵染万千\n女: 拂尘情\n我说：爱你\nVocal：A"
-        assertEquals(listOf("雪侵染万千", "拂尘情", "我说：爱你"), SongLyrics.clean(text))
+        val text = listOf(
+            "作词：某人", "编曲 Music Arr：某人", "Producer: 某人", "男：雪侵染万千", "女声：拂尘情",
+            "我说：爱你", "心弦：为你而动", "回忆录：翻到最后一页", "曲终人散：只剩我", "Baby：我爱你",
+            "12:30 我还在等你", "一　曲",
+        ).joinToString("\n")
+        assertEquals(
+            listOf(
+                "雪侵染万千", "拂尘情", "我说：爱你", "心弦：为你而动", "回忆录：翻到最后一页",
+                "曲终人散：只剩我", "Baby：我爱你", "12:30 我还在等你", "一 曲",
+            ),
+            SongLyrics.clean(text),
+        )
     }
 
     @Test
@@ -99,6 +109,21 @@ class SongPracticeTests {
         assertEquals("trưởng", info.hanViet("zhǎng"))
         assertEquals("trường, trưởng", info.hanViet(null))
         assertEquals("thanh", HanziInfo.parse("*=thanh", "sound").hanViet("shēng"))
+    }
+
+    @Test
+    fun bundledInfoHasCommonReadingsOfSimplifiedCharacters() {
+        val asset = File("../assets/hanzi/info.txt.gz").takeIf { it.exists() } ?: File("assets/hanzi/info.txt.gz")
+        val info = HashMap<String, HanziInfo>()
+        GZIPInputStream(asset.inputStream()).bufferedReader().useLines { lines ->
+            for (line in lines) {
+                val parts = line.split('\t')
+                if (parts[0] in setOf("万", "听", "叶")) info[parts[0]] = HanziInfo.parse(parts[1], parts.getOrElse(2) { "" })
+            }
+        }
+        assertEquals("vạn", info.getValue("万").hanViet("wàn"))
+        assertEquals("thính", info.getValue("听").hanViet("tīng"))
+        assertEquals("diệp", info.getValue("叶").hanViet("yè"))
     }
 
     @Test

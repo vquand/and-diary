@@ -96,6 +96,10 @@ internal object HanziGlyph {
      */
     fun drawGrowing(canvas: Canvas, outline: Path, median: List<Pair<Float, Float>>, fraction: Float, paint: Paint) {
         if (median.size < 2 || fraction <= 0f) return
+        if (fraction >= 1f) {
+            canvas.drawPath(outline, fillPaint(paint.color))
+            return
+        }
         partialMedian(median, fraction, scratch)
         val save = canvas.save()
         canvas.clipPath(outline)
@@ -122,13 +126,13 @@ internal object HanziGlyph {
         }
     }
 
-    /** Stroke paint for [drawGrowing]: 18 box units covers the widest Kai strokes. */
+    /** Stroke paint for [drawGrowing]: 30 box units covers broad Kai hooks (以, 之); the outline clips it. */
     fun growPaint(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        strokeWidth = 18f
+        strokeWidth = 30f
     }
 
     fun fillPaint(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {

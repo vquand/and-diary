@@ -12,7 +12,10 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import android.text.InputType
+import android.text.TextUtils
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -159,6 +162,10 @@ internal data class LyricsHit(val id: Long, val title: String, val artist: Strin
  */
 internal object LrclibClient {
     private const val ENDPOINT = "https://lrclib.net/api/search?q="
+    private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+
+    /** optString maps JSON null to the text "null". */
+    private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key)
 
     fun search(query: String): List<LyricsHit> {
         val url = URL(ENDPOINT + URLEncoder.encode(query.trim(), "UTF-8"))
@@ -169,8 +176,19 @@ internal object LrclibClient {
             conn.setRequestProperty("User-Agent", "and-diary/${BuildConfig.VERSION_NAME}")
             conn.setRequestProperty("Accept", "application/json")
             if (conn.responseCode != 200) throw IOException("LRCLIB HTTP ${conn.responseCode}")
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            return parseSearch(body)
+            val bytes = conn.inputStream.use { input ->
+                // A captive portal or broken proxy must not make the app buffer an unbounded body.
+                val buf = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(chunk)
+                    if (n < 0) break
+                    buf.write(chunk, 0, n)
+                    if (buf.size() > MAX_BODY_BYTES) throw IOException("LRCLIB response too large")
+                }
+                buf.toByteArray()
+            }
+            return parseSearch(String(bytes, Charsets.UTF_8))
         } finally {
             conn.disconnect()
         }
@@ -181,12 +199,12 @@ internal object LrclibClient {
         val hits = ArrayList<LyricsHit>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val text = obj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
-                ?: obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
+            val text = obj.text("plainLyrics").takeIf { it.isNotBlank() }
+                ?: obj.text("syncedLyrics").takeIf { it.isNotBlank() }
                 ?: continue
             val lines = SongLyrics.clean(text)
             if (lines.isEmpty()) continue
-            hits.add(LyricsHit(obj.optLong("id"), obj.optString("trackName"), obj.optString("artistName"), lines))
+            hits.add(LyricsHit(obj.optLong("id"), obj.text("trackName"), obj.text("artistName"), lines))
         }
         // The same song is often uploaded several times; keep one per title + artist + text.
         return hits.distinctBy { Triple(it.title, it.artist, it.lines) }
@@ -195,12 +213,15 @@ internal object LrclibClient {
 
 internal object SongLyrics {
     private val timestamp = Regex("""\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?]""")
-    private val whitespace = Regex("""\s+""")
+    private val whitespace = Regex("""[\s\p{Zs}]+""")
 
     fun isHan(c: Char): Boolean = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
 
-    private val credit = Regex("""词|曲|编|制作|监制|出品|发行|企划|策划|统筹|录|混|母带|和声|吉他|贝斯|鼓|弦|键盘|乐队|演奏|原唱|演唱|版权|OP|SP""")
-    private val speaker = Regex("""^(男|女|合|男女|女男|合唱|齐)$""")
+    private val credit = Regex(
+        """(作?词|作?曲|编曲|制作人?|监制|出品(人|方)?|发行|企划|策划|统筹|录音(师|棚)?|混音(师)?|母带|和声|吉他|贝斯|鼓|弦乐|键盘|乐队|演奏|原唱|演唱|翻唱|版权|OP|SP|Lyrics?|Lyricist|Compos(er|ed by)|Arrange[dr]?( by)?|Produce[dr]?( by)?|Vocals?|Guitar|Bass|Drums?|Keyboards?|Strings|Mix(ing|ed by)?|Master(ing|ed by)?|Recording|Engineer)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val speaker = Regex("""^(男|女|合|男女|女男|合唱|齐|男声|女声)$""")
 
     /**
      * Drops LRC timestamps, credit lines (`作词：…`, `Guitar:…`), and lines without any Han character.
@@ -214,7 +235,8 @@ internal object SongLyrics {
                 if (colon < 0) return@mapNotNull line
                 val head = line.substring(0, colon).trim()
                 when {
-                    head.none(::isHan) || credit.containsMatchIn(head) -> null
+                    // A credit label is the whole head, possibly with a translation (`编曲 Music Arr`).
+                    head.split(' ', '/', '&', '、').any { it.isNotEmpty() && credit.matches(it) } -> null
                     speaker.matches(head) -> line.substring(colon + 1).trim()
                     else -> line
                 }
@@ -296,6 +318,8 @@ internal class SongDocument(
 
 internal object SongPracticeDialog {
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "DiarySongIO").apply { isDaemon = true } }
+    // Searches can stall for 25 s on a bad network; they must not hold up opening a saved song.
+    private val net = Executors.newSingleThreadExecutor { r -> Thread(r, "DiarySongNet").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
 
     /**
@@ -323,7 +347,16 @@ internal object SongPracticeDialog {
         fun setContent(root: View) {
             root.setOnApplyWindowInsetsListener { v, insets ->
                 @Suppress("DEPRECATION")
-                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                val bars = intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                if (Build.VERSION.SDK_INT >= 28) {
+                    insets.displayCutout?.let { cut ->
+                        bars[0] = maxOf(bars[0], cut.safeInsetLeft)
+                        bars[1] = maxOf(bars[1], cut.safeInsetTop)
+                        bars[2] = maxOf(bars[2], cut.safeInsetRight)
+                        bars[3] = maxOf(bars[3], cut.safeInsetBottom)
+                    }
+                }
+                v.setPadding(bars[0], bars[1], bars[2], bars[3])
                 insets
             }
             dialog.setContentView(root)
@@ -380,7 +413,7 @@ internal object SongPracticeDialog {
                 val entry = info[char]
                 val word = HanziWord(
                     char = char,
-                    pinyin = reading ?: entry?.readings?.keys?.firstOrNull { it != "*" }.orEmpty(),
+                    pinyin = reading ?: entry?.readings?.keys?.firstOrNull { it != "*" } ?: "—",
                     hanViet = entry?.hanViet(reading)?.ifEmpty { null } ?: "—",
                     meaning = entry?.meaning?.ifEmpty { null } ?: "—",
                     strokes = charStrokes,
@@ -422,7 +455,9 @@ internal object SongPracticeDialog {
             })
             io.execute {
                 val chars = doc.lines.flatMap { line -> line.filter(SongLyrics::isHan).map(Char::toString) }.toSet()
-                val strokes = runCatching { HanziStrokeBank.load(context, chars) }.getOrDefault(emptyMap())
+                val strokes = runCatching { HanziStrokeBank.load(context, chars) }
+                    .onFailure { Log.e("DiarySong", "Could not read stroke data", it) }
+                    .getOrNull()
                 val dict = runCatching { HanziPinyin.load(context, chars.mapTo(HashSet()) { it[0] }) }.getOrDefault(emptyMap())
                 val pinyin = doc.lines.map { HanziPinyin.annotate(it, dict) }
                 val info = runCatching { HanziInfo.load(context, chars) }.getOrDefault(emptyMap())
@@ -431,8 +466,9 @@ internal object SongPracticeDialog {
                 val decoded = runCatching { doc.ink.map { StrokeInputBatch.decode(it.inputs) } }.getOrNull()
                 main.post {
                     if (closed) return@post
-                    if (decoded == null) {
-                        // Never open over ink we cannot read: the next save would drop it.
+                    if (decoded == null || strokes == null || (chars.isNotEmpty() && strokes.isEmpty())) {
+                        // Never open over ink we cannot read (the next save would drop it), nor save a
+                        // song whose characters have no stroke data to practise.
                         android.widget.Toast.makeText(context, R.string.ink_load_failed, android.widget.Toast.LENGTH_LONG).show()
                         dialog.dismiss()
                         return@post
@@ -460,7 +496,7 @@ internal object SongPracticeDialog {
                 val mine = ++seq
                 status.setText(R.string.song_searching)
                 results.removeAllViews()
-                io.execute {
+                net.execute {
                     val outcome = runCatching { LrclibClient.search(query) }
                     main.post {
                         if (closed || mine != seq) return@post
@@ -480,10 +516,15 @@ internal object SongPracticeDialog {
                                     setStroke(dp(1), palette.rule)
                                     cornerRadius = 8f * density
                                 }
-                                addView(text(17f, palette.text, bold = true).apply { text = "${hit.title} · ${hit.artist}" })
+                                addView(text(17f, palette.text, bold = true).apply {
+                                    text = SongDocument(hit.title, hit.artist, "", hit.lines).label
+                                    maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.END
+                                })
                                 addView(text(14f, palette.muted).apply {
                                     text = hit.lines.take(2).joinToString("  /  ")
                                     maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.END
                                 })
                                 setOnClickListener {
                                     openSong(SongDocument(hit.title, hit.artist, "lrclib:${hit.id}", hit.lines), saveNow = true)
@@ -532,7 +573,16 @@ internal object SongPracticeDialog {
         dialog.window?.apply {
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             @Suppress("DEPRECATION")
-            statusBarColor = palette.text
+            statusBarColor = palette.paper
+            // The sheet is always ivory: dark status and navigation icons.
+            if (Build.VERSION.SDK_INT >= 30) {
+                val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                insetsController?.setSystemBarsAppearance(light, light)
+            } else {
+                @Suppress("DEPRECATION")
+                decorView.systemUiVisibility = decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            }
         }
         return dialog
     }
@@ -683,9 +733,15 @@ internal class SongPracticeView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        layoutCells(width)
+        // Status text changes re-measure the sheet; cells only move when the width does.
+        if (width != laidOutWidth) {
+            layoutCells(width)
+            laidOutWidth = width
+        }
         setMeasuredDimension(width, (padTop * 2 + rows * rowH).roundToInt())
     }
+
+    private var laidOutWidth = -1
 
     private fun layoutCells(width: Int) {
         val perRow = floor((width - padX * 2) / cellW).toInt().coerceAtLeast(4)
@@ -695,7 +751,7 @@ internal class SongPracticeView(
             var x = padX
             var used = 0
             line.forEachIndexed { ci, c ->
-                if (c == ' ') {
+                if (c.isWhitespace()) {
                     if (used > 0) x += cellW / 2f
                     return@forEachIndexed
                 }
@@ -740,8 +796,8 @@ internal class SongPracticeView(
         if (before >= 0 && currentIndex != before) {
             val prev = cells[before]
             if (cell == null || cell.line != prev.line) {
+                // dirty stays set: closing saves again, which retries a line save that failed.
                 onLineDone(snapshot())
-                dirty = false
             }
             if (cell != null && cell.row != prev.row) scrollToCurrent()
         }
@@ -781,7 +837,7 @@ internal class SongPracticeView(
 
     /** Buttons float in a row above the selected character's pinyin: hint | info | rewrite. */
     private fun buttonCenter(cell: Cell, button: Int): Pair<Float, Float> {
-        val step = buttonR * 2f + 5f * density
+        val step = BUTTON_STEP_DP * density
         return cell.x + cellW / 2f + (button - INFO_BUTTON) * step to padTop + cell.row * rowH - buttonR - 2f * density
     }
 
@@ -790,9 +846,8 @@ internal class SongPracticeView(
 
     private fun buttonAt(x: Float, y: Float): Int {
         val cell = selectedCell() ?: return NO_BUTTON
-        val reach = buttonR + 6f * density
-        // Reach is capped at half the spacing so neighbouring buttons never overlap.
-        val capped = minOf(reach, buttonR + 2.5f * density)
+        // Each button takes half the spacing on either side, so neighbours never overlap.
+        val capped = BUTTON_STEP_DP * density / 2f
         for (button in HINT_BUTTON..REDO_BUTTON) {
             if (button == REDO_BUTTON && !showsRedo(cell)) continue
             val (bx, by) = buttonCenter(cell, button)
@@ -922,12 +977,16 @@ internal class SongPracticeView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         palmGuard.track(event)
         val index = event.actionIndex
-        when (event.actionMasked) {
+        // Holding the S Pen side button turns pen events into Samsung's 211-214 actions.
+        val action = SamsungPen.action(event)
+        // The system cancelled this pointer (palm or accidental touch): drop it, never score it.
+        val canceled = Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0
+        when (if (canceled && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)) MotionEvent.ACTION_CANCEL else action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val tool = event.getToolType(index)
                 if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_MOUSE) {
                     if (penId == -1) startPen(event, index)
-                } else if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                } else if (action == MotionEvent.ACTION_DOWN) {
                     // Fingers scroll the sheet; a resting palm is held here so the sheet stays still.
                     val palm = palmGuard.isPalm(event, index)
                     fingerButton = if (palm) NO_BUTTON else buttonAt(event.x, event.y)
@@ -946,7 +1005,7 @@ internal class SongPracticeView(
                     addSamples(event, index)
                     finishStroke(event.getX(index), event.getY(index), event.eventTime)
                     penId = -1
-                } else if (event.actionMasked == MotionEvent.ACTION_UP && fingerButton != NO_BUTTON) {
+                } else if (action == MotionEvent.ACTION_UP && fingerButton != NO_BUTTON) {
                     if (hypot(event.x - penDownX, event.y - penDownY) < TAP_SLOP_DP * density) pressButton(fingerButton)
                     fingerButton = NO_BUTTON
                 }
@@ -1025,6 +1084,11 @@ internal class SongPracticeView(
                 return
             }
         }
+        // A quick dot is a real stroke; a tap that barely moved is not, and must not score as one.
+        if (HanziStrokeMatcher.polylineLength(points) < MIN_STROKE_BOX) {
+            if (tap) selectedKey = cellAt(penDownX, penDownY)?.let { key(it.line, it.col) }
+            return
+        }
         if (cell == null || batch == null || batch.isEmpty()) return
         val strokes = cell.strokes ?: return
         val index = doneCount(cell)
@@ -1056,7 +1120,10 @@ internal class SongPracticeView(
     private companion object {
         const val TAP_MS = 350L
         const val TAP_SLOP_DP = 10f
+        /** Shortest stroke, in the cell's 0-100 box, that is scored rather than taken as a tap. */
+        const val MIN_STROKE_BOX = 2f
         const val NO_BUTTON = 0
+        const val BUTTON_STEP_DP = 36f
         const val HINT_BUTTON = 1
         const val INFO_BUTTON = 2
         const val REDO_BUTTON = 3

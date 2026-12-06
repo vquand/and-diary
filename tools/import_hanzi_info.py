@@ -8,7 +8,7 @@ Usage:
 
 Output: one line per character that has stroke data, `char<TAB>readings<TAB>meaning`, where
 readings is `pinyin=hv,hv;pinyin=hv` (pinyin with tone marks). hanviet.csv lists traditional
-characters only, so a simplified character borrows the readings of its traditional variants.
+characters only, so a simplified character also takes the readings of its traditional variants.
 Licenses: hanviet.csv is MIT, Unihan is Unicode License v3; see assets/hanzi/INFO_LICENSE.txt.
 """
 
@@ -54,12 +54,13 @@ def main(hanviet_csv: Path, unihan_dir: Path) -> None:
 
     lines = []
     for char in chars:
-        own = readings.get(char)
-        if not own:
-            own = defaultdict(list)
-            for cp in variants.get(char, {}).get("kTraditionalVariant", "").split():
-                for pinyin, hvs in readings.get(chr(int(cp[2:], 16)), {}).items():
-                    own[pinyin] += [hv for hv in hvs if hv not in own[pinyin]]
+        # A simplified character often has a rare reading of its own (万 mò) and its common one
+        # only through its traditional form (萬 wàn), so both are merged, traditional first.
+        own: dict[str, list[str]] = defaultdict(list)
+        sources = [chr(int(cp[2:], 16)) for cp in variants.get(char, {}).get("kTraditionalVariant", "").split()]
+        for source in [c for c in sources if c != char] + [char]:
+            for pinyin, hvs in readings.get(source, {}).items():
+                own[pinyin] += [hv for hv in hvs if hv not in own[pinyin]]
         packed = ";".join(f"{p}={','.join(hvs)}" for p, hvs in own.items())
         meaning = meanings.get(char, {}).get("kDefinition", "").replace("\t", " ")
         if packed or meaning:

@@ -61,7 +61,7 @@ app/                        Android application module
   src/test/java/.../DiaryCoreTests.kt
 assets/stickers/            catalog.json, classic WebP, sprite sheets
 assets/hanzi/words.json     practice characters and normalized strokes
-assets/hanzi/pinyin.txt.gz  word and character pinyin (CC-CEDICT CC BY-SA + Make Me a Hanzi LGPL; tools/import_pinyin.py); packaged inflated as hanzi/pinyin.txt
+assets/hanzi/pinyin.txt.gz  word and character pinyin (CC-CEDICT CC BY-SA + Unihan kMandarin; tools/import_pinyin.py); packaged inflated as hanzi/pinyin.txt
 assets/hanzi/info.txt.gz    Hán-Việt by pinyin and English meaning per character (hanviet-pinyin-wordlist MIT + Unihan; tools/import_hanzi_info.py); packaged inflated as hanzi/info.txt
 assets/hanzi/outlines.bin.gz filled Kai stroke outlines paired with strokes.txt (Make Me a Hanzi, Arphic PL; tools/import_hanzi_outlines.py); packaged inflated as hanzi/outlines.bin. Song lane silhouettes, hints, and HanziPracticeDialog draw these
 assets/hanzi/strokes.txt.gz stroke medians for ~9.5k characters (Make Me a Hanzi, Arphic PL; tools/import_hanzi_strokes.py); packaged inflated as hanzi/strokes.txt

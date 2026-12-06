@@ -128,6 +128,25 @@ class DayStateTests {
     }
 
     @Test
+    fun pruneKeepsSongFilesOfLiveItems() {
+        val state = DayState.of(LocalDate.of(2026, 11, 29))
+        val dir = Files.createTempDirectory("daystate-song").toFile()
+        try {
+            val live = File(dir, "live.song.json").apply { writeText("{}") }
+            val old = File(dir, "old.song.json").apply { writeText("{}") }
+            val song = PaperItem(
+                id = "s", kind = PaperItemKind.SONG, ref = "live.song.json", label = "Song",
+                durationMs = 5L, x = 0f, y = 0f, width = 300f, height = 80f, score = 70,
+            )
+            MediaPrune.prune(state, dir, { listOf(song) }, emptySet())
+            assertTrue(live.exists())
+            assertFalse(old.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun pruneKeepsRetainedRefsAndAtomicSiblingsOfKeptRefs() {
         val state = DayState.of(LocalDate.of(2026, 11, 28))
         val dir = Files.createTempDirectory("daystate-siblings").toFile()

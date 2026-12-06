@@ -40,6 +40,9 @@ internal enum class PaperItemKind(val wire: String) {
     SONG("song"),
     ;
 
+    /** Its `ref` names a file in `files/media/<date>/`: pruned, synced, and deleted with the item. */
+    val isMediaBacked: Boolean get() = this == PHOTO || this == VIDEO || this == AUDIO || this == CONTOUR || this == SONG
+
     companion object {
         fun fromWire(value: String): PaperItemKind? = entries.firstOrNull { it.wire == value }
     }
