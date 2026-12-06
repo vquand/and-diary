@@ -43,6 +43,9 @@ internal enum class PaperItemKind(val wire: String) {
     /** Its `ref` names a file in `files/media/<date>/`: pruned, synced, and deleted with the item. */
     val isMediaBacked: Boolean get() = this == PHOTO || this == VIDEO || this == AUDIO || this == CONTOUR || this == SONG
 
+    /** Draws fixed-size contents, so it is moved and rotated but never resized or pinch-scaled. */
+    val isFixedSize: Boolean get() = this == AUDIO || this == SONG
+
     companion object {
         fun fromWire(value: String): PaperItemKind? = entries.firstOrNull { it.wire == value }
     }

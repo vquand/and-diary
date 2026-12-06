@@ -23,7 +23,7 @@ class SongPracticeTests {
     @Test
     fun cleanKeepsDuetAndDialogueLines() {
         val text = listOf(
-            "作词：某人", "编曲 Music Arr：某人", "Producer: 某人", "男：雪侵染万千", "女声：拂尘情",
+            "作词：某人", "编曲 Music Arr：某人", "Producer: 某人", "Composed by: 张三", "Mixed by：李四", "男：雪侵染万千", "女声：拂尘情",
             "我说：爱你", "心弦：为你而动", "回忆录：翻到最后一页", "曲终人散：只剩我", "Baby：我爱你",
             "12:30 我还在等你", "一　曲",
         ).joinToString("\n")
@@ -159,6 +159,12 @@ class SongPracticeTests {
         }
         assertEquals(9574, counts.size)
         assertEquals(12, counts["游"])
+        // Every outline must pair stroke-for-stroke with its median, or silhouettes and matching drift apart.
+        val medians = HashMap<String, Int>()
+        GZIPInputStream(File(dir, "strokes.txt.gz").inputStream()).bufferedReader().useLines { lines ->
+            for (line in lines) medians[line.substringBefore('\t')] = line.substringAfter('\t').split('|').size
+        }
+        assertEquals(medians, counts)
     }
 
     @Test

@@ -487,7 +487,7 @@ internal class PaperItemRenderer(
             drawCornerHandles(
                 canvas,
                 rect,
-                allowResize = item.kind != PaperItemKind.AUDIO,
+                allowResize = !item.kind.isFixedSize,
                 allowEdit = item.kind == PaperItemKind.CONTOUR,
                 confirmingDelete = confirmingDelete,
                 minPillLeft = if (rotated) Float.NEGATIVE_INFINITY else viewportLeft + 4f * density,

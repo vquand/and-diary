@@ -98,7 +98,10 @@ internal object HanziPinyin {
         context.assets.open("hanzi/pinyin.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
             for (line in lines) {
                 val tab = line.indexOf('\t')
-                if (tab <= 0 || (0 until tab).any { line[it] !in chars }) continue
+                if (tab <= 0) continue
+                var known = true
+                for (i in 0 until tab) if (line[i] !in chars) { known = false; break }
+                if (!known) continue
                 out[line.substring(0, tab)] = line.substring(tab + 1).split(' ')
             }
         }
@@ -140,6 +143,7 @@ internal class HanziInfo(val readings: Map<String, List<String>>, val meaning: S
                     val parts = line.split('\t')
                     if (parts.size < 3 || parts[0] !in chars) continue
                     out[parts[0]] = parse(parts[1], parts[2])
+                    if (out.size == chars.size) break
                 }
             }
             return out
@@ -218,7 +222,7 @@ internal object SongLyrics {
     fun isHan(c: Char): Boolean = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
 
     private val credit = Regex(
-        """(作?词|作?曲|编曲|制作人?|监制|出品(人|方)?|发行|企划|策划|统筹|录音(师|棚)?|混音(师)?|母带|和声|吉他|贝斯|鼓|弦乐|键盘|乐队|演奏|原唱|演唱|翻唱|版权|OP|SP|Lyrics?|Lyricist|Compos(er|ed by)|Arrange[dr]?( by)?|Produce[dr]?( by)?|Vocals?|Guitar|Bass|Drums?|Keyboards?|Strings|Mix(ing|ed by)?|Master(ing|ed by)?|Recording|Engineer)""",
+        """(作?词|作?曲|编曲|制作人?|监制|出品(人|方)?|发行|企划|策划|统筹|录音(师|棚)?|混音(师)?|母带|和声|吉他|贝斯|鼓|弦乐|键盘|乐队|演奏|原唱|演唱|翻唱|版权|OP|SP|Lyrics?|Lyricist|Compos(er|ed)|Arrange[dr]?|Produce[dr]?|Vocals?|Guitar|Bass|Drums?|Keyboards?|Strings|Mix(ing|ed)?|Master(ing|ed)?|Recording|Engineer)""",
         RegexOption.IGNORE_CASE,
     )
     private val speaker = Regex("""^(男|女|合|男女|女男|合唱|齐|男声|女声)$""")
@@ -387,14 +391,20 @@ internal object SongPracticeDialog {
             setPadding(dp(20), dp(12), dp(12), dp(12))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(text(20f, palette.text, bold = true).apply { this.text = title; maxLines = 1 })
+                addView(text(20f, palette.text, bold = true).apply {
+                    this.text = title
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
                 sub?.let { addView(it) }
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             extra?.let { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }) }
             addView(text(24f, palette.muted).apply {
                 setText(R.string.close_symbol)
                 isClickable = true
-                setPadding(dp(12), dp(4), dp(8), dp(4))
+                gravity = Gravity.CENTER
+                minWidth = dp(48)
+                minHeight = dp(48)
                 contentDescription = context.getString(R.string.song_close)
                 setOnClickListener { dialog.dismiss() }
             })
@@ -465,7 +475,8 @@ internal object SongPracticeDialog {
                 // Decoding thousands of saved strokes stays off the UI thread.
                 val decoded = runCatching { doc.ink.map { StrokeInputBatch.decode(it.inputs) } }.getOrNull()
                 main.post {
-                    if (closed) return@post
+                    // dismiss() delivers its listener later; isShowing is already false.
+                    if (closed || !dialog.isShowing) return@post
                     if (decoded == null || strokes == null || (chars.isNotEmpty() && strokes.isEmpty())) {
                         // Never open over ink we cannot read (the next save would drop it), nor save a
                         // song whose characters have no stroke data to practise.
@@ -499,7 +510,7 @@ internal object SongPracticeDialog {
                 net.execute {
                     val outcome = runCatching { LrclibClient.search(query) }
                     main.post {
-                        if (closed || mine != seq) return@post
+                        if (closed || !dialog.isShowing || mine != seq) return@post
                         val hits = outcome.getOrNull()
                         when {
                             hits == null -> status.setText(R.string.song_search_failed)
@@ -659,6 +670,9 @@ internal class SongPracticeView(
     /** Character tapped with the pen; null means the current character is selected. */
     private var selectedKey: Long? = null
     private var fingerButton: Int = NO_BUTTON
+    private var fingerId = -1
+    private var fingerDownX = 0f
+    private var fingerDownY = 0f
 
     private val targetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.text
@@ -828,6 +842,17 @@ internal class SongPracticeView(
             duration = 750L * hintCount
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { hintProgress = it.animatedValue as Float; invalidate() }
+            // A full replay clears itself so the hint fill does not stay over the user's ink.
+            if (!nextStroke) {
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (hintAnimator === animation) {
+                            stopHint()
+                            invalidate()
+                        }
+                    }
+                })
+            }
             start()
         }
     }
@@ -979,9 +1004,9 @@ internal class SongPracticeView(
         val index = event.actionIndex
         // Holding the S Pen side button turns pen events into Samsung's 211-214 actions.
         val action = SamsungPen.action(event)
-        // The system cancelled this pointer (palm or accidental touch): drop it, never score it.
+        // The system cancelled the lifting pointer (palm or accidental touch): drop it, never score it.
         val canceled = Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0
-        when (if (canceled && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)) MotionEvent.ACTION_CANCEL else action) {
+        when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val tool = event.getToolType(index)
                 if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_MOUSE) {
@@ -992,8 +1017,9 @@ internal class SongPracticeView(
                     fingerButton = if (palm) NO_BUTTON else buttonAt(event.x, event.y)
                     if (!palm && fingerButton == NO_BUTTON) return false
                     parent?.requestDisallowInterceptTouchEvent(true)
-                    penDownX = event.x
-                    penDownY = event.y
+                    fingerId = event.getPointerId(index)
+                    fingerDownX = event.x
+                    fingerDownY = event.y
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -1001,19 +1027,30 @@ internal class SongPracticeView(
                 if (pen >= 0) addSamples(event, pen)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                if (penId != -1 && event.getPointerId(index) == penId) {
-                    addSamples(event, index)
-                    finishStroke(event.getX(index), event.getY(index), event.eventTime)
+                val pointer = event.getPointerId(index)
+                if (penId != -1 && pointer == penId) {
+                    if (canceled) {
+                        clearLive()
+                    } else {
+                        addSamples(event, index)
+                        finishStroke(event.getX(index), event.getY(index), event.eventTime)
+                    }
                     penId = -1
-                } else if (action == MotionEvent.ACTION_UP && fingerButton != NO_BUTTON) {
-                    if (hypot(event.x - penDownX, event.y - penDownY) < TAP_SLOP_DP * density) pressButton(fingerButton)
+                } else if (pointer == fingerId) {
+                    val x = event.getX(index)
+                    val y = event.getY(index)
+                    if (!canceled && fingerButton != NO_BUTTON && hypot(x - fingerDownX, y - fingerDownY) < TAP_SLOP_DP * density) {
+                        pressButton(fingerButton)
+                    }
                     fingerButton = NO_BUTTON
+                    fingerId = -1
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
                 clearLive()
                 penId = -1
                 fingerButton = NO_BUTTON
+                fingerId = -1
             }
         }
         invalidate()

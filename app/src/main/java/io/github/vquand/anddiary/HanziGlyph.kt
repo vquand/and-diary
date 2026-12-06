@@ -89,6 +89,7 @@ internal object HanziOutlines {
 
 internal object HanziGlyph {
     private val scratch = Path()
+    private val doneFill = fillPaint(0)
 
     /**
      * Draws [outline] filled up to [fraction] of its [median], the way a brush lays it down.
@@ -97,7 +98,8 @@ internal object HanziGlyph {
     fun drawGrowing(canvas: Canvas, outline: Path, median: List<Pair<Float, Float>>, fraction: Float, paint: Paint) {
         if (median.size < 2 || fraction <= 0f) return
         if (fraction >= 1f) {
-            canvas.drawPath(outline, fillPaint(paint.color))
+            doneFill.color = paint.color
+            canvas.drawPath(outline, doneFill)
             return
         }
         partialMedian(median, fraction, scratch)

@@ -340,6 +340,16 @@ class DayRoutingTests {
     }
 
     @Test
+    fun mergeReAddsSongWhoseFirstInsertFailed() {
+        val song = PaperItem(
+            id = "s1", kind = PaperItemKind.SONG, ref = "b.song.json", label = "Song",
+            durationMs = 4, x = 0f, y = 0f, width = 300f, height = 80f, score = 50,
+        )
+        val merged = BackgroundItemSaveLogic.mergeItemIntoList(emptyList(), "s1", song)
+        assertEquals(listOf(song), merged)
+    }
+
+    @Test
     fun mergeDiscardsWhenExistingItemIdNotFound() {
         val date = LocalDate.of(2026, 11, 28)
         val state = DayState.of(date)

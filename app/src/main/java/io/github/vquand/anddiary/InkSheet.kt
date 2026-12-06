@@ -620,7 +620,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             brushFamily = brushes.softBrushFamily,
             brushColor = brushes.brushColor,
             onSave = { doc ->
-                saveSongAsync(targetDate, targetStore, itemId, exists, baseRef, doc)
+                saveSongAsync(targetDate, targetStore, itemId, exists, doc)
                 exists = true
             },
             onDismiss = {
@@ -638,7 +638,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         targetStore: PaperItemsStore,
         itemId: String,
         exists: Boolean,
-        baseRef: String?,
         document: SongDocument,
     ) {
         val (centerX, centerY) = paper.viewportCenter()
@@ -1941,7 +1940,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private fun selectionAllowsResize(): Boolean =
             selectedStrokeIndices.isNotEmpty() ||
                 // Audio and song cards draw fixed-size contents.
-                items.any { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO && it.kind != PaperItemKind.SONG }
+                items.any { it.id in selectedItemIds && !it.kind.isFixedSize }
 
         private fun selectionAllowsRotate(): Boolean =
             items.none { it.id in selectedItemIds && it.kind == PaperItemKind.CONTOUR }
@@ -2265,7 +2264,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 notifyCommitFailure(commit)
                 return
             }
-            val applied = if (commit.existingItemId != null) {
+            // A song card whose first insert failed is re-added by its next save (the token is still live,
+            // so the card was never deleted); without this every later line save of the session is lost.
+            val upsertSong = commit.item.kind == PaperItemKind.SONG && commit.existingItemId != null &&
+                items.none { it.id == commit.existingItemId }
+            val applied = if (commit.existingItemId != null && !upsertSong) {
                 replaceContourContent(
                     commit.existingItemId,
                     commit.item.ref,
@@ -2360,7 +2363,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 } else {
                     LassoGeometry.clampGroupScale(
                         transform.scale,
-                        items.filter { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO }.map { it.width },
+                        items.filter { it.id in selectedItemIds && !it.kind.isFixedSize }.map { it.width },
                         minW,
                         maxItemW,
                     )
@@ -2370,7 +2373,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 canvas.concat(liveMatrix)
                 val hasScale = clampedScale != 1f
                 for (item in items) {
-                    val fixedThickness = item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.WASHI_TAPE
+                    val fixedThickness = item.kind.isFixedSize || item.kind == PaperItemKind.WASHI_TAPE
                     if (item.id in selectedItemIds && (!hasScale || !fixedThickness)) {
                         itemRenderer.drawItem(canvas, item, itemsStore, mediaPlayback.playingAudioId, orbitBitmapFor(item.id), ::requestItemBitmap)
                     }
@@ -2381,7 +2384,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     }
                 }
                 val single = singleSelectedItem()
-                val singleIsFixedThickness = single != null && (single.kind == PaperItemKind.AUDIO || single.kind == PaperItemKind.WASHI_TAPE)
+                val singleIsFixedThickness = single != null && (single.kind.isFixedSize || single.kind == PaperItemKind.WASHI_TAPE)
                 if (!hasScale || !singleIsFixedThickness) {
                     single?.let { itemRenderer.drawSelectionHandles(canvas, it, showCornerHandles = contourOrbit?.itemId != it.id) }
                         ?: selectionBounds?.let { itemRenderer.drawAreaSelectionHandles(canvas, it, selectionAllowsResize()) }
@@ -2392,7 +2395,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     val pt = FloatArray(2)
                     for (item in items) {
                         if (item.id !in selectedItemIds) continue
-                        if (item.kind != PaperItemKind.AUDIO && item.kind != PaperItemKind.WASHI_TAPE) continue
+                        if (!item.kind.isFixedSize && item.kind != PaperItemKind.WASHI_TAPE) continue
                         pt[0] = item.x + item.width / 2f
                         pt[1] = item.y + item.height / 2f
                         liveMatrix.mapPoints(pt)
@@ -3241,7 +3244,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             // Clamp transform.scale once for the whole selection before building the matrix,
             // so item centers, item sizes, stroke points, and stroke widths share one scale.
             val resizableWidths = preItems
-                .filter { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO }
+                .filter { it.id in selectedItemIds && !it.kind.isFixedSize }
                 .map { it.width }
             val clampedScale = LassoGeometry.clampGroupScale(transform.scale, resizableWidths, minW, maxItemW)
 
@@ -3261,7 +3264,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 pt[0] = cx
                 pt[1] = cy
                 matrix.mapPoints(pt)
-                val itemScale = if (item.kind == PaperItemKind.AUDIO) 1f else clampedScale
+                val itemScale = if (item.kind.isFixedSize) 1f else clampedScale
                 val newW = (item.width * itemScale).coerceIn(minW, maxItemW)
                 val ratio = if (item.width > 0f) newW / item.width else 1f
                 val newH = if (item.kind == PaperItemKind.WASHI_TAPE) {
@@ -3502,7 +3505,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 val top = single.y - pad
                 val bottom = single.y + single.height + pad
 
-                val distResize = if (single.kind != PaperItemKind.AUDIO) {
+                val distResize = if (!single.kind.isFixedSize) {
                     hypot((localX - right).toDouble(), (localY - bottom).toDouble()).toFloat()
                 } else {
                     Float.POSITIVE_INFINITY
