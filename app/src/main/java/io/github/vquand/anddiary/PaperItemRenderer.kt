@@ -450,6 +450,7 @@ internal class PaperItemRenderer(
         showCornerHandles: Boolean = true,
         confirmingDelete: Boolean = false,
         viewportOffset: Float = 0f,
+        viewportLeft: Float = 0f,
     ) {
         val rotated = item.rotation != 0f
         val saveCount = if (rotated) {
@@ -469,7 +470,7 @@ internal class PaperItemRenderer(
                 allowResize = item.kind != PaperItemKind.AUDIO,
                 allowEdit = item.kind == PaperItemKind.CONTOUR,
                 confirmingDelete = confirmingDelete,
-                minPillLeft = if (rotated) Float.NEGATIVE_INFINITY else 4f * density,
+                minPillLeft = if (rotated) Float.NEGATIVE_INFINITY else viewportLeft + 4f * density,
                 minPillTop = if (rotated) Float.NEGATIVE_INFINITY else viewportOffset + 4f * density,
             )
         }
@@ -484,6 +485,7 @@ internal class PaperItemRenderer(
         allowResize: Boolean,
         confirmingDelete: Boolean = false,
         viewportOffset: Float = 0f,
+        viewportLeft: Float = 0f,
     ) {
         val pad = 6f * density
         rect.set(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad)
@@ -494,7 +496,7 @@ internal class PaperItemRenderer(
             rect,
             allowResize = allowResize,
             confirmingDelete = confirmingDelete,
-            minPillLeft = 4f * density,
+            minPillLeft = viewportLeft + 4f * density,
             minPillTop = viewportOffset + 4f * density,
         )
     }

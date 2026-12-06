@@ -240,6 +240,13 @@ internal object LassoGeometry {
         return false
     }
 
+    /** Page rotation snaps to the nearest multiple of 45° when within [toleranceDeg]. */
+    fun snapPageRotation(degrees: Float, toleranceDeg: Float = 6f): Float {
+        val a = normalizeAngle(degrees)
+        val snapped = normalizeAngle(Math.round(a / 45f) * 45f)
+        return if (abs(normalizeAngle(a - snapped)) <= toleranceDeg) snapped else a
+    }
+
     /**
      * Normalizes an angle in degrees to (-180, 180].
      */

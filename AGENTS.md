@@ -74,6 +74,7 @@ Shipped on the writing page:
 
 - Pen, brush, eraser, select. Finger drawing is off until **Finger** is toggled. A finger otherwise scrolls.
 - S Pen side button and `TOOL_TYPE_ERASER` erase. Samsung also sends motion actions 211–214 while the side button is held (`InkSheet` constants).
+- With nothing selected, two fingers zoom (0.5×–4×), rotate, and pan the page at once (`Paper.pageGesture`). Rotation snaps to multiples of 45° within 6°. The page drawn on the desk is as wide as the view or the widest content, whichever is larger. Back at 1× and 0°, the pan resets and folds into the scroll offset. One finger still scrolls along the page's own axis. The view resets when the day changes and is not saved.
 - Pen and brush color, plus pen, brush, and eraser size, live in shared preferences `diary_toolbox`. The eraser has no saved color. Stroke color and brush kind are stored in the `.ink` file, so a later color change affects new strokes only.
 - Undo and redo, 50 snapshots, in memory for the open day. The files on disk hold the latest saved state.
 - Stickers, photo, video, audio, and hanzi cards as paper items.

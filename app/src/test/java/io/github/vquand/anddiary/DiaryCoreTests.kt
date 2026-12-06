@@ -382,6 +382,13 @@ class DiaryCoreTests {
         assertEquals(-90f, LassoGeometry.normalizeAngle(270f), 0.01f)
         assertEquals(180f, LassoGeometry.normalizeAngle(-180f), 0.01f)
 
+        assertEquals(0f, LassoGeometry.snapPageRotation(4f), 0.01f)
+        assertEquals(90f, LassoGeometry.snapPageRotation(85f), 0.01f)
+        assertEquals(-45f, LassoGeometry.snapPageRotation(-49f), 0.01f)
+        assertEquals(135f, LassoGeometry.snapPageRotation(-224f), 0.01f)
+        assertEquals(180f, LassoGeometry.snapPageRotation(-178f), 0.01f)
+        assertEquals(20f, LassoGeometry.snapPageRotation(20f), 0.01f)
+
         assertEquals(
             "diary_2026-11-26_abc123.png",
             LassoGeometry.sanitizeExportFileName("diary_2026-11-26_abc123.png", "fallback", "png"),
