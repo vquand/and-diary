@@ -61,6 +61,7 @@
     <string name="export_selection">Export selection</string>
     <string name="export_diary">Export diary</string>
     <string name="delete_diary">Delete this diary</string>
+    <string name="reset_page_view">Reset zoom and rotation</string>
     <string name="export_file_name">File name</string>
     <string name="export_format">Format</string>
     <string name="export_background">Background</string>

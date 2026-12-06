@@ -156,6 +156,22 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             openExportSelectionDialog()
         }
     }
+    // Zoom and rotate need two fingers; this gets a single-pointer or TalkBack user back to 1×, 0°.
+    private val resetViewItem = TextView(context).apply {
+        setText(R.string.reset_page_view)
+        setTextColor(palette.text)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        isSingleLine = true
+        gravity = Gravity.CENTER_VERTICAL
+        minHeight = dp(44)
+        setPadding(dp(14), 0, dp(14), 0)
+        isClickable = true
+        visibility = GONE
+        setOnClickListener {
+            hidePopovers()
+            paper.resetView()
+        }
+    }
     private val moreMenuDivider = View(context).apply {
         setBackgroundColor(palette.rule)
         visibility = GONE
@@ -184,6 +200,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             setStroke(dp(1), palette.rule)
             cornerRadius = 10f * density
         }
+        addView(resetViewItem, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(saveSelectionItem, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(moreMenuDivider, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
             setMargins(dp(10), dp(2), dp(10), dp(2))
@@ -328,6 +345,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         toolbarScroll.setBackgroundColor(palette.wash)
         toolbarRule.setBackgroundColor(palette.rule)
         saveSelectionItem.setTextColor(palette.text)
+        resetViewItem.setTextColor(palette.text)
         moreMenuDivider.setBackgroundColor(palette.rule)
         deleteDiaryItem.setTextColor(palette.danger)
         moreMenu.background = GradientDrawable().apply {
@@ -336,6 +354,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             cornerRadius = 10f * density
         }
         popover.applyPalette(palette)
+        paper.invalidate() // the desk around a zoomed page uses palette.wash
         mediaPopover.applyPalette(palette)
         washiPopover.applyPalette(palette)
         val washiEnabled = DiarySettings.isPluginEnabled(pluginsMask, DiaryPlugin.WASHI_TAPE)
@@ -558,9 +577,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         val targetDate = currentDate
         val targetStore = itemsStore
         val startGen = DayState.of(targetDate).clearGen.get()
-        val centerX = paper.viewportCenterX()
-        val centerY = paper.viewportCenterY()
+        val (centerX, centerY) = paper.viewportCenter()
         val maxWidth = paper.maxNewItemWidth()
+        val onSheet = paper.sheetClamp()
         val existingId = existingItem?.id
         enqueueBackgroundItemSave(
             targetDate = targetDate,
@@ -577,7 +596,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             val item = if (existingItem != null) {
                 targetStore.updateContour(existingItem, document)
             } else {
-                targetStore.createContour(document, centerX, centerY, maxWidth, density)
+                onSheet(targetStore.createContour(document, centerX, centerY, maxWidth, density))
             }
             registerCreated(item)
             val hm = precomputedHeightmap ?: ContourTerrainEngine.buildHeightmap(document.strokes)
@@ -1009,9 +1028,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         val targetDate = currentDate
         val targetStore = itemsStore
         val startGen = DayState.of(targetDate).clearGen.get()
-        val centerX = paper.viewportCenterX()
-        val centerY = paper.viewportCenterY()
+        val (centerX, centerY) = paper.viewportCenter()
         val maxWidth = paper.maxNewItemWidth()
+        val onSheet = paper.sheetClamp()
         enqueueBackgroundItemSave(
             targetDate = targetDate,
             targetStore = targetStore,
@@ -1021,7 +1040,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             failureLogMessage = "Could not import media",
             failureToastRes = R.string.media_import_failed,
         ) { registerCreated ->
-            val item = targetStore.importMedia(uri, kind, centerX, centerY, maxWidth, density)
+            val item = onSheet(targetStore.importMedia(uri, kind, centerX, centerY, maxWidth, density))
             registerCreated(item)
             targetStore.loadBitmap(item)
             item to null
@@ -1074,8 +1093,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         } else if (target === moreMenu) {
             val showExport = paper.hasSelection || paper.hasContent
             saveSelectionItem.setText(if (paper.hasSelection) R.string.export_selection else R.string.export_diary)
+            val showReset = paper.isPageTransformed()
             saveSelectionItem.visibility = if (showExport) VISIBLE else GONE
-            moreMenuDivider.visibility = if (showExport) VISIBLE else GONE
+            resetViewItem.visibility = if (showReset) VISIBLE else GONE
+            moreMenuDivider.visibility = if (showExport || showReset) VISIBLE else GONE
         }
         // Leave the scrim off so a pull can start directly on the page while the popover is open; ACTION_DOWN hides it.
         popoverScrim.visibility = if (target === washiPopover) GONE else VISIBLE
@@ -1207,6 +1228,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         val downY: Float,
         val startItem: PaperItem,
         val preItems: List<PaperItem>,
+        // Taken at drag start: the dragged item feeds pageWidth(), so reading it live lets the item grow the sheet.
+        val sheetW: Float,
         var moved: Boolean = false,
     )
     private data class PreloadedContour(
@@ -1669,9 +1692,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
         }
 
-        fun viewportCenterX(): Float = viewportCenter().first
-        fun viewportCenterY(): Float = viewportCenter().second
-        private fun viewportCenter() = toPaper((width / 2f).coerceAtLeast(120f * density), (height / 2f).coerceAtLeast(160f * density))
+        // Zoomed out and panned, the screen center can sit on the desk; new items still land on the sheet.
+        fun viewportCenter(): Pair<Float, Float> {
+            val (x, y) = toPaper((width / 2f).coerceAtLeast(120f * density), (height / 2f).coerceAtLeast(160f * density))
+            return x.coerceIn(0f, pageWidth()) to y.coerceIn(0f, sheetHeight)
+        }
         fun maxNewItemWidth(): Float = (width * 0.58f).coerceAtLeast(160f * density)
 
         fun clearFinalizingContourPreview(itemId: String) {
@@ -1821,7 +1846,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         }
 
         fun addSticker(spec: StickerSpec) {
-            val item = itemsStore.createSticker(spec, viewportCenterX(), viewportCenterY(), density)
+            val (centerX, centerY) = viewportCenter()
+            // The viewport center can sit at the sheet edge when zoomed out; pull the whole item onto the sheet.
+            val item = keepOnSheet(itemsStore.createSticker(spec, centerX, centerY, density))
             if (!readable) {
                 if (loading) {
                     enqueueOrApplyBackgroundCommit(
@@ -1850,7 +1877,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 thicknessPx = pull.thicknessPx,
                 minLengthPx = 0f,
             )
-            return WashiTapeGeometry.clampToSheet(raw, width.toFloat(), sheetHeight)
+            return WashiTapeGeometry.clampToSheet(raw, pageWidth(), sheetHeight)
         }
 
         private fun commitWashiStrip(pull: WashiPulling) {
@@ -1904,7 +1931,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         return@post
                     }
                     val nextWord = HanziWordSelector.pickNextWord(words, items, history) ?: return@post
-                    val item = capturedStore.createHanzi(nextWord, viewportCenterX(), viewportCenterY(), maxNewItemWidth(), density)
+                    val (centerX, centerY) = viewportCenter()
+                    val item = keepOnSheet(capturedStore.createHanzi(nextWord, centerX, centerY, maxNewItemWidth(), density))
                     if (hasActiveGesture) {
                         enqueueOrApplyBackgroundCommit(
                             targetStore = capturedStore,
@@ -2126,6 +2154,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             super.onSizeChanged(width, height, oldWidth, oldHeight)
             stopFling()
             sheetHeight = maxOf(sheetHeight, height * 2f)
+            // Moving the pan moves the bounds (panAlongPage), so settle the pan, clamp, then settle again.
+            keepPageOnScreen()
             offset = offset.coerceIn(minOffset(), maxOffset())
             keepPageOnScreen()
         }
@@ -2170,10 +2200,23 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         drawVisibleStroke(strokes[i])
                     }
                 }
-                transform.fillMatrix(liveMatrix)
+                // Same group clamp as commitSelectionTransform, so the preview doesn't snap back on release.
+                val minW = 44f * density
+                val maxItemW = maxItemWidth(minW)
+                val clampedScale = if (transform.scale == 1f) {
+                    1f
+                } else {
+                    LassoGeometry.clampGroupScale(
+                        transform.scale,
+                        items.filter { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO }.map { it.width },
+                        minW,
+                        maxItemW,
+                    )
+                }
+                transform.copy(scale = clampedScale).fillMatrix(liveMatrix)
                 val selRestore = canvas.save()
                 canvas.concat(liveMatrix)
-                val hasScale = transform.scale != 1f
+                val hasScale = clampedScale != 1f
                 for (item in items) {
                     val fixedThickness = item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.WASHI_TAPE
                     if (item.id in selectedItemIds && (!hasScale || !fixedThickness)) {
@@ -2195,12 +2238,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 // Draw AUDIO (fixed size) and WASHI_TAPE (fixed thickness) without uniform scaling so live preview matches commit.
                 if (hasScale) {
                     val pt = FloatArray(2)
-                    val minW = 44f * density
-                    val maxItemW = (width - 16f * density).coerceAtLeast(minW)
-                    val resizableWidths = items
-                        .filter { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO }
-                        .map { it.width }
-                    val clampedScale = LassoGeometry.clampGroupScale(transform.scale, resizableWidths, minW, maxItemW)
                     for (item in items) {
                         if (item.id !in selectedItemIds) continue
                         if (item.kind != PaperItemKind.AUDIO && item.kind != PaperItemKind.WASHI_TAPE) continue
@@ -2288,7 +2325,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             canvas.restoreToCount(restore)
         }
 
-        private fun isPageTransformed() = pageScale != 1f || pageRotation != 0f || pagePanX != 0f || pagePanY != 0f
+        fun isPageTransformed() = pageScale != 1f || pageRotation != 0f || pagePanX != 0f || pagePanY != 0f
 
         /** Rebuilds paper-to-view [pageMatrix] and its inverse; scale and rotation pivot on the view center. */
         private fun updatePageMatrix() {
@@ -2324,12 +2361,19 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private fun handleViewportLeft(): Float =
             if (pageRotation == 0f) visiblePaperRect().left else Float.NEGATIVE_INFINITY
 
+        fun resetView() {
+            resetPageView()
+            invalidate()
+        }
+
         private fun resetPageView() {
             pageGesture = null
             pageScale = 1f
             pageRotation = 0f
             pagePanX = 0f
             pagePanY = 0f
+            // Untransformed, the zoomed slack is gone; an offset left in it would show a blank band.
+            offset = offset.coerceIn(minOffset(), maxOffset())
         }
 
         private fun startPageGesture(event: MotionEvent) {
@@ -2387,24 +2431,26 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             invalidate()
         }
 
-        /** Shifts the pan so at least 64dp of the page stays on screen; scroll and fling can't lose it off an edge. */
+        /** Shifts the pan so the sheet stays on screen; scroll and fling can't lose it off an edge. */
         private fun keepPageOnScreen() {
             if (!isPageTransformed()) return
-            updatePageMatrix()
-            visibleRect.set(0f, 0f, pageWidth(), sheetHeight)
-            pageMatrix.mapRect(visibleRect)
-            val keep = 64f * density
-            pagePanX += (keep - visibleRect.right).coerceAtLeast(0f) - (visibleRect.left - (width - keep)).coerceAtLeast(0f)
-            pagePanY += (keep - visibleRect.bottom).coerceAtLeast(0f) - (visibleRect.top - (height - keep)).coerceAtLeast(0f)
+            val (panX, panY) = LassoGeometry.keepPageOnScreenPan(
+                viewW = width.toFloat(), viewH = height.toFloat(), sheetW = pageWidth(), sheetH = sheetHeight,
+                scale = pageScale, rotationDeg = pageRotation, offset = offset,
+                panX = pagePanX, panY = pagePanY, keep = 64f * density,
+            )
+            pagePanX = panX
+            pagePanY = panY
         }
 
         private fun finishPageGesture() {
             pageGesture = null
             if (pageScale == 1f && pageRotation == 0f) {
                 // Back at the normal view: drop sideways pan and fold vertical pan into the scroll offset.
-                offset = (offset - pagePanY).coerceIn(0f, maxOffset())
+                val panY = pagePanY
                 pagePanX = 0f
                 pagePanY = 0f
+                offset = (offset - panY).coerceIn(0f, maxOffset())
             }
             invalidate()
         }
@@ -2478,8 +2524,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
                     val fingerAllowed = first && fingerInk && tool == MotionEvent.TOOL_TYPE_FINGER
                     val shouldErase = stylusEraser || (activeTool == DiaryTool.ERASER && (stylus || fingerAllowed))
-                    val shouldWashi = !shouldErase && activeTool == DiaryTool.WASHI_TAPE && (stylus || fingerAllowed)
-                    val shouldDraw = !shouldErase && !shouldWashi && activeTool != DiaryTool.SELECT && (stylus || fingerAllowed)
+                    // Zoomed out, the pen can land on the desk around the sheet: ink and tape there would be lost.
+                    val onSheet = paperX in 0f..pageWidth() && paperY in 0f..sheetHeight
+                    val shouldWashi = onSheet && !shouldErase && activeTool == DiaryTool.WASHI_TAPE && (stylus || fingerAllowed)
+                    val shouldDraw = onSheet && !shouldErase && !shouldWashi && activeTool != DiaryTool.SELECT && (stylus || fingerAllowed)
 
                     if (drawing == null && erasing == null && washiPulling == null && shouldErase) {
                         pendingHistoryAction = null
@@ -2550,7 +2598,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             } else {
                                 0f
                             }
-                            val scale = if (tf.allowScale && tf.startDist > 20f * density) {
+                            val scale = if (tf.allowScale && tf.startDist * pageScale > 20f * density) {
                                 (dist / tf.startDist).coerceIn(0.25f, 4f)
                             } else {
                                 1f
@@ -2567,7 +2615,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             )
                             if (!tf.moved) {
                                 val translatePx = hypot(tx.toDouble(), ty.toDouble()).toFloat()
-                                tf.moved = LassoGeometry.isTransformMeaningful(translatePx, scale, deltaDeg, thresholdPx = 4f * density)
+                                tf.moved = LassoGeometry.isTransformMeaningful(translatePx, scale, deltaDeg, thresholdPx = 4f * density / pageScale)
                             }
                             invalidate()
                         }
@@ -2606,7 +2654,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         if (pointerIndex != -1) {
                             val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val last = active.points.last()
-                            if (hypot((cx - last.first).toDouble(), (cy - last.second).toDouble()) >= 4f * density) {
+                            if (hypot((cx - last.first).toDouble(), (cy - last.second).toDouble()) >= 4f * density / pageScale) {
                                 if (hasSelection) clearSelection()
                                 active.points.add(cx to cy)
                                 invalidate()
@@ -2619,7 +2667,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val dx = cx - drag.downX
                             val dy = cy - drag.downY
-                            if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density) {
+                            if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density / pageScale) {
                                 drag.moved = true
                             }
                             if (drag.moved) {
@@ -2657,7 +2705,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val dx = cx - drag.downX
                             val dy = cy - drag.downY
-                            if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density) {
+                            if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density / pageScale) {
                                 drag.moved = true
                                 cancelPendingOrbit()
                             }
@@ -2702,7 +2750,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             pull.endX = cx
                             pull.endY = cy
-                            if (!pull.dragged && hypot((cx - pull.startX).toDouble(), (cy - pull.startY).toDouble()) >= 12f * density) {
+                            if (!pull.dragged && hypot((cx - pull.startX).toDouble(), (cy - pull.startY).toDouble()) >= 12f * density / pageScale) {
                                 pull.dragged = true
                             }
                             invalidate()
@@ -2714,7 +2762,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         val pointerIndex = event.findPointerIndex(scroll.pointerId)
                         if (pointerIndex != -1) {
                             val moveY = event.getY(pointerIndex)
-                            if (abs(scroll.downY - moveY) > 6f * density) {
+                            if (hypot(scroll.downX - event.getX(pointerIndex), scroll.downY - moveY) > 6f * density) {
                                 mediaTap = null
                                 if (pendingDeselectPointerId == scroll.pointerId) {
                                     pendingDeselectPointerId = null
@@ -2725,8 +2773,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             mapBuf[1] = scroll.downY - moveY
                             updatePageMatrix()
                             pageInverse.mapVectors(mapBuf)
+                            // A two-finger pan can leave the offset outside the bounds; never jump back in one frame.
                             offset = (scroll.startOffset + mapBuf[1])
-                                .coerceIn(minOffset(), maxOffset())
+                                .coerceIn(minOf(minOffset(), scroll.startOffset), maxOf(maxOffset(), scroll.startOffset))
                             keepPageOnScreen()
                             invalidate()
                         }
@@ -2961,7 +3010,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 if (px > maxX) maxX = px
                 if (py > maxY) maxY = py
             }
-            if (maxX - minX < 12f * density && maxY - minY < 12f * density) {
+            // Paper distances; 12dp on screen is 12dp / pageScale on the paper.
+            val minBox = 12f * density / pageScale
+            if (maxX - minX < minBox && maxY - minY < minBox) {
                 clearSelection()
                 return
             }
@@ -3016,7 +3067,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         ) {
             val pt = FloatArray(2)
             val minW = 44f * density
-            val maxItemW = (width - 16f * density).coerceAtLeast(minW)
+            val maxItemW = maxItemWidth(minW)
 
             // Clamp transform.scale once for the whole selection before building the matrix,
             // so item centers, item sizes, stroke points, and stroke widths share one scale.
@@ -3310,7 +3361,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 }
 
                 if (distResize <= handleHitR) {
-                    itemDrag = ItemDrag(pointer, single.id, DragMode.RESIZE, paperX, paperY, single, items)
+                    itemDrag = ItemDrag(pointer, single.id, DragMode.RESIZE, paperX, paperY, single, items, pageWidth())
                     return true
                 }
 
@@ -3318,7 +3369,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 if (localX >= single.x && localX <= single.x + single.width &&
                     localY >= single.y && localY <= single.y + single.height
                 ) {
-                    itemDrag = ItemDrag(pointer, single.id, DragMode.MOVE, paperX, paperY, single, items)
+                    itemDrag = ItemDrag(pointer, single.id, DragMode.MOVE, paperX, paperY, single, items, pageWidth())
                     if (single.kind == PaperItemKind.CONTOUR) {
                         scheduleContourOrbit(pointer, single, downViewX, downViewY)
                     }
@@ -3375,7 +3426,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 selectedItemIds = setOf(hit.id)
                 selectedStrokeIndices = emptySet()
                 recomputeSelectionBounds()
-                itemDrag = ItemDrag(pointer, hit.id, DragMode.MOVE, paperX, paperY, hit, items)
+                itemDrag = ItemDrag(pointer, hit.id, DragMode.MOVE, paperX, paperY, hit, items, pageWidth())
                 if (hit.kind == PaperItemKind.CONTOUR) {
                     preloadContourAsync(hit)
                 }
@@ -3413,12 +3464,13 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         private fun applyItemDrag(drag: ItemDrag, dx: Float, dy: Float) {
             val base = drag.startItem
+            val onSheet = sheetClamp(drag.sheetW)
             val updated = when (drag.mode) {
-                DragMode.MOVE -> keepOnSheet(base.copy(x = base.x + dx, y = base.y + dy))
+                DragMode.MOVE -> onSheet(base.copy(x = base.x + dx, y = base.y + dy))
 
                 DragMode.RESIZE -> {
                     val minW = 44f * density
-                    val maxW = (width - 16f * density).coerceAtLeast(minW)
+                    val maxW = maxItemWidth(minW, drag.sheetW)
                     val resized = LassoGeometry.resizeRotatedRect(
                         x = base.x,
                         y = base.y,
@@ -3431,19 +3483,27 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         maxWidth = maxW,
                         lockAspect = base.kind != PaperItemKind.WASHI_TAPE,
                     )
-                    keepOnSheet(base.copy(x = resized[0], y = resized[1], width = resized[2], height = resized[3]))
+                    onSheet(base.copy(x = resized[0], y = resized[1], width = resized[2], height = resized[3]))
                 }
             }
             items = drag.preItems.map { if (it.id == drag.itemId) updated else it }
             invalidate()
         }
 
-        private fun keepOnSheet(item: PaperItem): PaperItem {
-            val (x, y) = LassoGeometry.clampRotatedItemToSheet(
-                item.x, item.y, item.width, item.height, item.rotation, pageWidth(), sheetHeight,
-            )
-            return item.copy(x = x, y = y)
+        private fun keepOnSheet(item: PaperItem): PaperItem = sheetClamp()(item)
+
+        /** Snapshot of the sheet size taken here (main thread), for clamping items built on a worker. */
+        fun sheetClamp(sheetW: Float = pageWidth()): (PaperItem) -> PaperItem {
+            val sheetH = sheetHeight
+            return { item ->
+                val (x, y) = LassoGeometry.clampRotatedItemToSheet(
+                    item.x, item.y, item.width, item.height, item.rotation, sheetW, sheetH,
+                )
+                item.copy(x = x, y = y)
+            }
         }
+
+        private fun maxItemWidth(minW: Float, sheetW: Float = pageWidth()): Float = (sheetW - 16f * density).coerceAtLeast(minW)
 
         fun cancelGesture() {
             pendingHistoryAction = null
@@ -3484,7 +3544,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             stopFling()
             recycleVelocityTracker()
             scrolling?.let {
-                offset = it.startOffset.coerceIn(minOffset(), maxOffset())
+                offset = it.startOffset.coerceIn(minOf(minOffset(), it.startOffset), maxOf(maxOffset(), it.startOffset))
                 invalidate()
             }
             scrolling = null
@@ -3531,8 +3591,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             val spec = KineticScroller.createFling(
                 startOffset = offset,
                 velocityPxPerSec = velocityY,
-                minOffset = minOffset(),
-                maxOffset = maxOffset(),
+                minOffset = minOf(minOffset(), offset),
+                maxOffset = maxOf(maxOffset(), offset),
                 pixelsPerInch = density * 160f,
                 startTimeNanos = System.nanoTime(),
             ) ?: return
@@ -3798,6 +3858,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 ok
             }
             if (!cleared) return
+            resetPageView()
             loadSeq++
             cancelPendingHanziPick()
             loading = false
@@ -3881,6 +3942,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             persistedItems = nextItems
             strokes = nextStrokes
             items = nextItems
+            keepPageOnScreen()
             invalidate()
 
             if (writeStrokes || writeItems || state.inkWriteFailed.get() || state.itemsWriteFailed.get()) {
@@ -3985,12 +4047,16 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
         }
 
-        private fun maxOffset() = (sheetHeight - height).coerceAtLeast(0f) + scrollSlack()
-        private fun minOffset() = -scrollSlack()
+        // A pan along the page shifts which offsets show its ends, so the scroll bounds move with it.
+        private fun maxOffset() = (sheetHeight - height).coerceAtLeast(0f) + scrollSlack() + panAlongPage()
+        private fun minOffset() = -scrollSlack() + panAlongPage()
+
+        private fun panAlongPage(): Float =
+            if (isPageTransformed()) LassoGeometry.panAlongPage(pagePanX, pagePanY, pageScale, pageRotation) else 0f
 
         // Zoomed in or turned sideways, less paper fits on screen; let one finger scroll to the page's ends.
         private fun scrollSlack(): Float =
-            if (isPageTransformed()) (height - visiblePaperRect().height()).coerceAtLeast(0f) / 2f else 0f
+            if (isPageTransformed()) LassoGeometry.pageScrollSlack(width.toFloat(), height.toFloat(), pageScale, pageRotation) else 0f
     }
 
     private data class PreloadKey(val idOrRef: String, val token: Long)

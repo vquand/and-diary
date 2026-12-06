@@ -389,6 +389,93 @@ class DiaryCoreTests {
         assertEquals(180f, LassoGeometry.snapPageRotation(-178f), 0.01f)
         assertEquals(20f, LassoGeometry.snapPageRotation(20f), 0.01f)
 
+        // Panning by (panX, panY) shows the same as scrolling the page to offset - panAlongPage.
+        fun pageToScreen(px: Float, py: Float, offset: Float, panX: Float, panY: Float, scale: Float, deg: Float): Pair<Double, Double> {
+            val r = Math.toRadians(deg.toDouble())
+            val x = scale * px
+            val y = scale * (py - offset)
+            return (Math.cos(r) * x - Math.sin(r) * y + panX) to (Math.sin(r) * x + Math.cos(r) * y + panY)
+        }
+        assertEquals(50f, LassoGeometry.panAlongPage(0f, 100f, 2f, 0f), 0.01f)
+        assertEquals(50f, LassoGeometry.panAlongPage(-100f, 0f, 2f, 90f), 0.01f)
+        assertEquals(0f, LassoGeometry.panAlongPage(100f, 0f, 2f, 0f), 0.01f)
+        for (deg in listOf(0f, 45f, 90f, -135f, 180f)) {
+            for (scale in listOf(0.5f, 1f, 4f)) {
+                val panX = 37f
+                val panY = -210f
+                val along = LassoGeometry.panAlongPage(panX, panY, scale, deg)
+                val r = Math.toRadians(deg.toDouble())
+                // The pan left over once the along-page part moves into the offset is perpendicular to the page axis.
+                val restX = panX + scale * along * Math.sin(r)
+                val restY = panY - scale * along * Math.cos(r)
+                val before = pageToScreen(120f, 900f, 300f, panX, panY, scale, deg)
+                val after = pageToScreen(120f, 900f, 300f - along, restX.toFloat(), restY.toFloat(), scale, deg)
+                assertEquals(before.first, after.first, 0.05)
+                assertEquals(before.second, after.second, 0.05)
+                assertEquals(0f, LassoGeometry.panAlongPage(restX.toFloat(), restY.toFloat(), scale, deg), 0.01f)
+            }
+        }
+
+        // Sheet 1000×3200 in a 1000×1600 view, keep 64.
+        fun keep(scale: Float, deg: Float, offset: Float, panX: Float, panY: Float) =
+            LassoGeometry.keepPageOnScreenPan(1000f, 1600f, 1000f, 3200f, scale, deg, offset, panX, panY, 64f)
+        // Covering the screen center: pan unchanged.
+        assertEquals(30f to -40f, keep(2f, 45f, 800f, 30f, -40f))
+        // 0°, 2×, offset 0: the sheet top is at screen y -800 + panY; pushed to 1590 it comes back to 1600 - 64.
+        assertEquals(2336f, keep(2f, 0f, 0f, 0f, 2390f).second, 0.01f)
+        // Screen position of the sheet point nearest the screen center, under the page mapping in keepPageOnScreenPan.
+        fun nearestOnScreen(
+            viewW: Float, viewH: Float, sheetW: Float, sheetH: Float,
+            scale: Float, deg: Float, offset: Float, panX: Float, panY: Float,
+        ): Pair<Double, Double> {
+            val r = Math.toRadians(deg.toDouble())
+            val (c, sn) = Math.cos(r) to Math.sin(r)
+            val cx = viewW / 2.0
+            val cy = viewH / 2.0
+            val dx = (cx + (-c * panX - sn * panY) / scale).coerceIn(0.0, sheetW.toDouble()) - cx
+            val dy = (cy + offset + (sn * panX - c * panY) / scale).coerceIn(0.0, sheetH.toDouble()) - offset - cy
+            return (cx + scale * (c * dx - sn * dy) + panX) to (cy + scale * (sn * dx + c * dy) + panY)
+        }
+        data class KeepCase(
+            val viewW: Float, val viewH: Float, val sheetW: Float, val sheetH: Float,
+            val scale: Float, val deg: Float, val offset: Float, val panX: Float, val panY: Float, val keep: Float,
+        )
+        val keepCases = mutableListOf(
+            // Wide, short view that needed ~35 rounds.
+            KeepCase(2400f, 400f, 2400f, 800f, 1f, 80f, 0f, 1500f, -2500f, 128f),
+            // View under 2·keep on both axes: must not throw, and settles on the center.
+            KeepCase(100f, 200f, 100f, 400f, 2f, 30f, 50f, 900f, -900f, 128f),
+        )
+        for ((scale, deg) in listOf(0.5f to 45f, 2f to 45f, 4f to -135f, 1.5f to 90f, 1f to 10f, 3f to 80f)) {
+            for (offset in listOf(0f, 900f)) {
+                for ((panX, panY) in listOf(-50_000f to -50_000f, 40_000f to 0f, 0f to 30_000f)) {
+                    keepCases += KeepCase(1000f, 1600f, 1000f, 3200f, scale, deg, offset, panX, panY, 64f)
+                }
+            }
+        }
+        for (k in keepCases) {
+            val (px, py) = LassoGeometry.keepPageOnScreenPan(
+                k.viewW, k.viewH, k.sheetW, k.sheetH, k.scale, k.deg, k.offset, k.panX, k.panY, k.keep,
+            )
+            val (vx, vy) = nearestOnScreen(k.viewW, k.viewH, k.sheetW, k.sheetH, k.scale, k.deg, k.offset, px, py)
+            val kx = minOf(k.keep, k.viewW / 2f)
+            val ky = minOf(k.keep, k.viewH / 2f)
+            assertTrue("$k -> $vx", vx >= kx - 0.5 && vx <= k.viewW - kx + 0.5)
+            assertTrue("$k -> $vy", vy >= ky - 0.5 && vy <= k.viewH - ky + 0.5)
+            // Settled: a second call (next frame) doesn't move the page.
+            val (qx, qy) = LassoGeometry.keepPageOnScreenPan(
+                k.viewW, k.viewH, k.sheetW, k.sheetH, k.scale, k.deg, k.offset, px, py, k.keep,
+            )
+            assertEquals(px, qx, 0.5f)
+            assertEquals(py, qy, 0.5f)
+        }
+
+        // Scroll slack: the sheet end reaches the screen edge along the page axis.
+        assertEquals(400f, LassoGeometry.pageScrollSlack(1000f, 1600f, 2f, 0f), 0.01f)
+        assertEquals(550f, LassoGeometry.pageScrollSlack(1000f, 1600f, 2f, 90f), 0.01f)
+        assertEquals(28.6f, LassoGeometry.pageScrollSlack(1600f, 1000f, 1.5f, 45f), 0.1f)
+        assertEquals(0f, LassoGeometry.pageScrollSlack(1000f, 1600f, 0.5f, 0f), 0.01f)
+
         assertEquals(
             "diary_2026-11-26_abc123.png",
             LassoGeometry.sanitizeExportFileName("diary_2026-11-26_abc123.png", "fallback", "png"),

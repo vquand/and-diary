@@ -248,6 +248,75 @@ internal object LassoGeometry {
     }
 
     /**
+     * Paper distance along the page's own y axis that a screen pan ([panX], [panY]) moves the page,
+     * for a page drawn at [scale] and rotated [rotationDeg] (clockwise, as `Matrix.postRotate`).
+     * The page then shows what it would at scroll offset `offset - panAlongPage(...)`.
+     */
+    fun panAlongPage(panX: Float, panY: Float, scale: Float, rotationDeg: Float): Float {
+        val r = Math.toRadians(rotationDeg.toDouble())
+        return ((cos(r) * panY - sin(r) * panX) / scale).toFloat()
+    }
+
+    /**
+     * Pan that keeps the sheet on screen: the sheet point nearest the screen center ends at least [keep]
+     * inside every screen edge. Works at any rotation, unlike a bounding-box test. The page maps paper to
+     * screen as `c + scale·R(rotationDeg)·(p − (0, offset) − c) + pan`, c the view center (InkSheet.updatePageMatrix).
+     */
+    fun keepPageOnScreenPan(
+        viewW: Float,
+        viewH: Float,
+        sheetW: Float,
+        sheetH: Float,
+        scale: Float,
+        rotationDeg: Float,
+        offset: Float,
+        panX: Float,
+        panY: Float,
+        keep: Float,
+    ): Pair<Float, Float> {
+        if (viewW <= 0f || viewH <= 0f || scale <= 0f) return panX to panY
+        // A view under 2·keep on an axis would make the inset empty; keep the center line instead.
+        val kx = minOf(keep, viewW / 2f).toDouble()
+        val ky = minOf(keep, viewH / 2f).toDouble()
+        val r = Math.toRadians(rotationDeg.toDouble())
+        val cos = cos(r)
+        val sin = sin(r)
+        val cx = viewW / 2.0
+        val cy = viewH / 2.0
+        var px = panX.toDouble()
+        var py = panY.toDouble()
+        // Rotated, moving the page changes which sheet point is nearest the center; repeat until it settles.
+        // Wide, short views can need a few dozen rounds; typical tablet views settle in 1-4.
+        repeat(100) {
+            // Screen center in paper space, clamped to the sheet: c + R⁻¹(−pan)/scale + (0, offset).
+            val dx = (cx + (-cos * px - sin * py) / scale).coerceIn(0.0, sheetW.toDouble()) - cx
+            val dy = (cy + offset + (sin * px - cos * py) / scale).coerceIn(0.0, sheetH.toDouble()) - offset - cy
+            val vx = cx + scale * (cos * dx - sin * dy) + px
+            val vy = cy + scale * (sin * dx + cos * dy) + py
+            val shiftX = vx.coerceIn(kx, viewW - kx) - vx
+            val shiftY = vy.coerceIn(ky, viewH - ky) - vy
+            px += shiftX
+            py += shiftY
+            if (abs(shiftX) < 0.25 && abs(shiftY) < 0.25) return px.toFloat() to py.toFloat()
+        }
+        return px.toFloat() to py.toFloat()
+    }
+
+    /**
+     * Paper distance one-finger scroll may go past each end of the sheet on a zoomed or rotated page: enough
+     * for the sheet end to reach the screen edge along the page's own axis through the view center.
+     */
+    fun pageScrollSlack(viewW: Float, viewH: Float, scale: Float, rotationDeg: Float): Float {
+        val r = Math.toRadians(rotationDeg.toDouble())
+        val sin = abs(sin(r))
+        val cos = abs(cos(r))
+        // From the center along the page's y axis, the first screen edge hit, in paper units.
+        val toSide = if (sin < 1e-6) Double.POSITIVE_INFINITY else viewW / 2.0 / (scale * sin)
+        val toTop = if (cos < 1e-6) Double.POSITIVE_INFINITY else viewH / 2.0 / (scale * cos)
+        return (viewH / 2.0 - minOf(toSide, toTop)).coerceAtLeast(0.0).toFloat()
+    }
+
+    /**
      * Normalizes an angle in degrees to (-180, 180].
      */
     fun normalizeAngle(degrees: Float): Float {
