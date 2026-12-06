@@ -1671,7 +1671,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         fun viewportCenterX(): Float = viewportCenter().first
         fun viewportCenterY(): Float = viewportCenter().second
-        private fun viewportCenter() = toPaper((width / 2f).coerceAtLeast(120f * density), (height / 2f).coerceAtLeast(160f * density))
+        // Zoomed out and panned, the screen center can sit on the desk; new items still land on the sheet.
+        private fun viewportCenter(): Pair<Float, Float> {
+            val (x, y) = toPaper((width / 2f).coerceAtLeast(120f * density), (height / 2f).coerceAtLeast(160f * density))
+            return x.coerceIn(0f, pageWidth()) to y.coerceIn(0f, sheetHeight)
+        }
         fun maxNewItemWidth(): Float = (width * 0.58f).coerceAtLeast(160f * density)
 
         fun clearFinalizingContourPreview(itemId: String) {
@@ -1850,7 +1854,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 thicknessPx = pull.thicknessPx,
                 minLengthPx = 0f,
             )
-            return WashiTapeGeometry.clampToSheet(raw, width.toFloat(), sheetHeight)
+            return WashiTapeGeometry.clampToSheet(raw, pageWidth(), sheetHeight)
         }
 
         private fun commitWashiStrip(pull: WashiPulling) {
@@ -2405,8 +2409,27 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 offset = (offset - pagePanY).coerceIn(0f, maxOffset())
                 pagePanX = 0f
                 pagePanY = 0f
+            } else {
+                foldPagePanIntoOffset()
             }
             invalidate()
+        }
+
+        /** Moves the pan's along-the-page part into [offset], so scroll and fling bounds reach both ends of the sheet. */
+        private fun foldPagePanIntoOffset() {
+            updatePageMatrix()
+            mapBuf[0] = pagePanX
+            mapBuf[1] = pagePanY
+            pageInverse.mapVectors(mapBuf)
+            val nextOffset = (offset - mapBuf[1]).coerceIn(minOffset(), maxOffset())
+            // Shifting offset by d moves the page by the matrix's (0, d) on screen; take that out of the pan.
+            mapBuf[0] = 0f
+            mapBuf[1] = offset - nextOffset
+            updatePageMatrix()
+            pageMatrix.mapVectors(mapBuf)
+            pagePanX -= mapBuf[0]
+            pagePanY -= mapBuf[1]
+            offset = nextOffset
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent) = true
@@ -2478,8 +2501,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
                     val fingerAllowed = first && fingerInk && tool == MotionEvent.TOOL_TYPE_FINGER
                     val shouldErase = stylusEraser || (activeTool == DiaryTool.ERASER && (stylus || fingerAllowed))
-                    val shouldWashi = !shouldErase && activeTool == DiaryTool.WASHI_TAPE && (stylus || fingerAllowed)
-                    val shouldDraw = !shouldErase && !shouldWashi && activeTool != DiaryTool.SELECT && (stylus || fingerAllowed)
+                    // Zoomed out, the pen can land on the desk around the sheet: ink and tape there would be lost.
+                    val onSheet = paperX in 0f..pageWidth() && paperY in 0f..sheetHeight
+                    val shouldWashi = onSheet && !shouldErase && activeTool == DiaryTool.WASHI_TAPE && (stylus || fingerAllowed)
+                    val shouldDraw = onSheet && !shouldErase && !shouldWashi && activeTool != DiaryTool.SELECT && (stylus || fingerAllowed)
 
                     if (drawing == null && erasing == null && washiPulling == null && shouldErase) {
                         pendingHistoryAction = null
@@ -2550,7 +2575,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             } else {
                                 0f
                             }
-                            val scale = if (tf.allowScale && tf.startDist > 20f * density) {
+                            val scale = if (tf.allowScale && tf.startDist * pageScale > 20f * density) {
                                 (dist / tf.startDist).coerceIn(0.25f, 4f)
                             } else {
                                 1f
@@ -2714,7 +2739,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         val pointerIndex = event.findPointerIndex(scroll.pointerId)
                         if (pointerIndex != -1) {
                             val moveY = event.getY(pointerIndex)
-                            if (abs(scroll.downY - moveY) > 6f * density) {
+                            if (hypot(scroll.downX - event.getX(pointerIndex), scroll.downY - moveY) > 6f * density) {
                                 mediaTap = null
                                 if (pendingDeselectPointerId == scroll.pointerId) {
                                     pendingDeselectPointerId = null
@@ -3798,6 +3823,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 ok
             }
             if (!cleared) return
+            resetPageView()
             loadSeq++
             cancelPendingHanziPick()
             loading = false
@@ -3881,6 +3907,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             persistedItems = nextItems
             strokes = nextStrokes
             items = nextItems
+            keepPageOnScreen()
             invalidate()
 
             if (writeStrokes || writeItems || state.inkWriteFailed.get() || state.itemsWriteFailed.get()) {
