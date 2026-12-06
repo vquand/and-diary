@@ -258,6 +258,46 @@ internal object LassoGeometry {
     }
 
     /**
+     * Pan that keeps the sheet on screen: the sheet point nearest the screen center ends at least [keep]
+     * inside every screen edge. Works at any rotation, unlike a bounding-box test. The page maps paper to
+     * screen as `c + scale·R(rotationDeg)·(p − (0, offset) − c) + pan`, c the view center (InkSheet.updatePageMatrix).
+     */
+    fun keepPageOnScreenPan(
+        viewW: Float,
+        viewH: Float,
+        sheetW: Float,
+        sheetH: Float,
+        scale: Float,
+        rotationDeg: Float,
+        offset: Float,
+        panX: Float,
+        panY: Float,
+        keep: Float,
+    ): Pair<Float, Float> {
+        val r = Math.toRadians(rotationDeg.toDouble())
+        val cos = cos(r)
+        val sin = sin(r)
+        val cx = viewW / 2.0
+        val cy = viewH / 2.0
+        var px = panX.toDouble()
+        var py = panY.toDouble()
+        // Rotated, moving the page changes which sheet point is nearest the center; repeat until it settles.
+        repeat(16) {
+            // Screen center in paper space, clamped to the sheet: c + R⁻¹(−pan)/scale + (0, offset).
+            val dx = (cx + (-cos * px - sin * py) / scale).coerceIn(0.0, sheetW.toDouble()) - cx
+            val dy = (cy + offset + (sin * px - cos * py) / scale).coerceIn(0.0, sheetH.toDouble()) - offset - cy
+            val vx = cx + scale * (cos * dx - sin * dy) + px
+            val vy = cy + scale * (sin * dx + cos * dy) + py
+            val shiftX = vx.coerceIn(keep.toDouble(), viewW - keep.toDouble()) - vx
+            val shiftY = vy.coerceIn(keep.toDouble(), viewH - keep.toDouble()) - vy
+            px += shiftX
+            py += shiftY
+            if (abs(shiftX) < 0.25 && abs(shiftY) < 0.25) return px.toFloat() to py.toFloat()
+        }
+        return px.toFloat() to py.toFloat()
+    }
+
+    /**
      * Normalizes an angle in degrees to (-180, 180].
      */
     fun normalizeAngle(degrees: Float): Float {

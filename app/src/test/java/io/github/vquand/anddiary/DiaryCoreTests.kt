@@ -416,6 +416,22 @@ class DiaryCoreTests {
             }
         }
 
+        // Sheet 1000×3200 in a 1000×1600 view, keep 64.
+        fun keep(scale: Float, deg: Float, offset: Float, panX: Float, panY: Float) =
+            LassoGeometry.keepPageOnScreenPan(1000f, 1600f, 1000f, 3200f, scale, deg, offset, panX, panY, 64f)
+        // Covering the screen center: pan unchanged.
+        assertEquals(30f to -40f, keep(2f, 45f, 800f, 30f, -40f))
+        // 0°, 2×, offset 0: the sheet top is at screen y -800 + panY; pushed to 1590 it comes back to 1600 - 64.
+        assertEquals(2336f, keep(2f, 0f, 0f, 0f, 2390f).second, 0.01f)
+        // 45°, pushed far up-left: the sheet's nearest point returns to the inset screen rect.
+        for ((scale, deg) in listOf(0.5f to 45f, 2f to 45f, 4f to -135f, 1.5f to 90f)) {
+            val (px, py) = keep(scale, deg, 0f, -50_000f, -50_000f)
+            val (qx, qy) = keep(scale, deg, 0f, px, py)
+            assertEquals(px, qx, 0.5f)
+            assertEquals(py, qy, 0.5f)
+            assertTrue(px > -50_000f && py > -50_000f)
+        }
+
         assertEquals(
             "diary_2026-11-26_abc123.png",
             LassoGeometry.sanitizeExportFileName("diary_2026-11-26_abc123.png", "fallback", "png"),
