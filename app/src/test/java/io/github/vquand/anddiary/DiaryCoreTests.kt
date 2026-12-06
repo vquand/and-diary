@@ -389,6 +389,33 @@ class DiaryCoreTests {
         assertEquals(180f, LassoGeometry.snapPageRotation(-178f), 0.01f)
         assertEquals(20f, LassoGeometry.snapPageRotation(20f), 0.01f)
 
+        // Panning by (panX, panY) shows the same as scrolling the page to offset - panAlongPage.
+        fun pageToScreen(px: Float, py: Float, offset: Float, panX: Float, panY: Float, scale: Float, deg: Float): Pair<Double, Double> {
+            val r = Math.toRadians(deg.toDouble())
+            val x = scale * px
+            val y = scale * (py - offset)
+            return (Math.cos(r) * x - Math.sin(r) * y + panX) to (Math.sin(r) * x + Math.cos(r) * y + panY)
+        }
+        assertEquals(50f, LassoGeometry.panAlongPage(0f, 100f, 2f, 0f), 0.01f)
+        assertEquals(50f, LassoGeometry.panAlongPage(-100f, 0f, 2f, 90f), 0.01f)
+        assertEquals(0f, LassoGeometry.panAlongPage(100f, 0f, 2f, 0f), 0.01f)
+        for (deg in listOf(0f, 45f, 90f, -135f, 180f)) {
+            for (scale in listOf(0.5f, 1f, 4f)) {
+                val panX = 37f
+                val panY = -210f
+                val along = LassoGeometry.panAlongPage(panX, panY, scale, deg)
+                val r = Math.toRadians(deg.toDouble())
+                // The pan left over once the along-page part moves into the offset is perpendicular to the page axis.
+                val restX = panX + scale * along * Math.sin(r)
+                val restY = panY - scale * along * Math.cos(r)
+                val before = pageToScreen(120f, 900f, 300f, panX, panY, scale, deg)
+                val after = pageToScreen(120f, 900f, 300f - along, restX.toFloat(), restY.toFloat(), scale, deg)
+                assertEquals(before.first, after.first, 0.05)
+                assertEquals(before.second, after.second, 0.05)
+                assertEquals(0f, LassoGeometry.panAlongPage(restX.toFloat(), restY.toFloat(), scale, deg), 0.01f)
+            }
+        }
+
         assertEquals(
             "diary_2026-11-26_abc123.png",
             LassoGeometry.sanitizeExportFileName("diary_2026-11-26_abc123.png", "fallback", "png"),

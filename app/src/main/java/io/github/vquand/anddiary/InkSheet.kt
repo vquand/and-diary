@@ -558,8 +558,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         val targetDate = currentDate
         val targetStore = itemsStore
         val startGen = DayState.of(targetDate).clearGen.get()
-        val centerX = paper.viewportCenterX()
-        val centerY = paper.viewportCenterY()
+        val (centerX, centerY) = paper.viewportCenter()
         val maxWidth = paper.maxNewItemWidth()
         val existingId = existingItem?.id
         enqueueBackgroundItemSave(
@@ -1009,8 +1008,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         val targetDate = currentDate
         val targetStore = itemsStore
         val startGen = DayState.of(targetDate).clearGen.get()
-        val centerX = paper.viewportCenterX()
-        val centerY = paper.viewportCenterY()
+        val (centerX, centerY) = paper.viewportCenter()
         val maxWidth = paper.maxNewItemWidth()
         enqueueBackgroundItemSave(
             targetDate = targetDate,
@@ -1669,10 +1667,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
         }
 
-        fun viewportCenterX(): Float = viewportCenter().first
-        fun viewportCenterY(): Float = viewportCenter().second
         // Zoomed out and panned, the screen center can sit on the desk; new items still land on the sheet.
-        private fun viewportCenter(): Pair<Float, Float> {
+        fun viewportCenter(): Pair<Float, Float> {
             val (x, y) = toPaper((width / 2f).coerceAtLeast(120f * density), (height / 2f).coerceAtLeast(160f * density))
             return x.coerceIn(0f, pageWidth()) to y.coerceIn(0f, sheetHeight)
         }
@@ -1825,7 +1821,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         }
 
         fun addSticker(spec: StickerSpec) {
-            val item = itemsStore.createSticker(spec, viewportCenterX(), viewportCenterY(), density)
+            val (centerX, centerY) = viewportCenter()
+            val item = itemsStore.createSticker(spec, centerX, centerY, density)
             if (!readable) {
                 if (loading) {
                     enqueueOrApplyBackgroundCommit(
@@ -1908,7 +1905,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         return@post
                     }
                     val nextWord = HanziWordSelector.pickNextWord(words, items, history) ?: return@post
-                    val item = capturedStore.createHanzi(nextWord, viewportCenterX(), viewportCenterY(), maxNewItemWidth(), density)
+                    val (centerX, centerY) = viewportCenter()
+                    val item = capturedStore.createHanzi(nextWord, centerX, centerY, maxNewItemWidth(), density)
                     if (hasActiveGesture) {
                         enqueueOrApplyBackgroundCommit(
                             targetStore = capturedStore,
@@ -1972,7 +1970,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             showError: Boolean = true,
         ): Boolean {
             val previous = HistorySnapshot(strokes, items)
-            if (!commitChange(previous, strokes, items + item, showError = showError)) return false
+            // The viewport center can sit at the sheet edge when zoomed out; pull the whole item onto the sheet.
+            if (!commitChange(previous, strokes, items + keepOnSheet(item), showError = showError)) return false
             selectedItemIds = setOf(item.id)
             selectedStrokeIndices = emptySet()
             confirmingDelete = false
@@ -2334,6 +2333,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             pageRotation = 0f
             pagePanX = 0f
             pagePanY = 0f
+            // Untransformed, the zoomed slack is gone; an offset left in it would show a blank band.
+            offset = offset.coerceIn(minOffset(), maxOffset())
         }
 
         private fun startPageGesture(event: MotionEvent) {
@@ -2406,30 +2407,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             pageGesture = null
             if (pageScale == 1f && pageRotation == 0f) {
                 // Back at the normal view: drop sideways pan and fold vertical pan into the scroll offset.
-                offset = (offset - pagePanY).coerceIn(0f, maxOffset())
+                val panY = pagePanY
                 pagePanX = 0f
                 pagePanY = 0f
-            } else {
-                foldPagePanIntoOffset()
+                offset = (offset - panY).coerceIn(0f, maxOffset())
             }
             invalidate()
-        }
-
-        /** Moves the pan's along-the-page part into [offset], so scroll and fling bounds reach both ends of the sheet. */
-        private fun foldPagePanIntoOffset() {
-            updatePageMatrix()
-            mapBuf[0] = pagePanX
-            mapBuf[1] = pagePanY
-            pageInverse.mapVectors(mapBuf)
-            val nextOffset = (offset - mapBuf[1]).coerceIn(minOffset(), maxOffset())
-            // Shifting offset by d moves the page by the matrix's (0, d) on screen; take that out of the pan.
-            mapBuf[0] = 0f
-            mapBuf[1] = offset - nextOffset
-            updatePageMatrix()
-            pageMatrix.mapVectors(mapBuf)
-            pagePanX -= mapBuf[0]
-            pagePanY -= mapBuf[1]
-            offset = nextOffset
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent) = true
@@ -2592,7 +2575,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             )
                             if (!tf.moved) {
                                 val translatePx = hypot(tx.toDouble(), ty.toDouble()).toFloat()
-                                tf.moved = LassoGeometry.isTransformMeaningful(translatePx, scale, deltaDeg, thresholdPx = 4f * density)
+                                tf.moved = LassoGeometry.isTransformMeaningful(translatePx, scale, deltaDeg, thresholdPx = 4f * density / pageScale)
                             }
                             invalidate()
                         }
@@ -2631,7 +2614,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         if (pointerIndex != -1) {
                             val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val last = active.points.last()
-                            if (hypot((cx - last.first).toDouble(), (cy - last.second).toDouble()) >= 4f * density) {
+                            if (hypot((cx - last.first).toDouble(), (cy - last.second).toDouble()) >= 4f * density / pageScale) {
                                 if (hasSelection) clearSelection()
                                 active.points.add(cx to cy)
                                 invalidate()
@@ -2644,7 +2627,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val dx = cx - drag.downX
                             val dy = cy - drag.downY
-                            if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density) {
+                            if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density / pageScale) {
                                 drag.moved = true
                             }
                             if (drag.moved) {
@@ -2682,7 +2665,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val dx = cx - drag.downX
                             val dy = cy - drag.downY
-                            if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density) {
+                            if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density / pageScale) {
                                 drag.moved = true
                                 cancelPendingOrbit()
                             }
@@ -2727,7 +2710,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             pull.endX = cx
                             pull.endY = cy
-                            if (!pull.dragged && hypot((cx - pull.startX).toDouble(), (cy - pull.startY).toDouble()) >= 12f * density) {
+                            if (!pull.dragged && hypot((cx - pull.startX).toDouble(), (cy - pull.startY).toDouble()) >= 12f * density / pageScale) {
                                 pull.dragged = true
                             }
                             invalidate()
@@ -2986,7 +2969,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 if (px > maxX) maxX = px
                 if (py > maxY) maxY = py
             }
-            if (maxX - minX < 12f * density && maxY - minY < 12f * density) {
+            // Paper distances; 12dp on screen is 12dp / pageScale on the paper.
+            val minBox = 12f * density / pageScale
+            if (maxX - minX < minBox && maxY - minY < minBox) {
                 clearSelection()
                 return
             }
@@ -4012,8 +3997,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
         }
 
-        private fun maxOffset() = (sheetHeight - height).coerceAtLeast(0f) + scrollSlack()
-        private fun minOffset() = -scrollSlack()
+        // A pan along the page shifts which offsets show its ends, so the scroll bounds move with it.
+        private fun maxOffset() = (sheetHeight - height).coerceAtLeast(0f) + scrollSlack() + panAlongPage()
+        private fun minOffset() = -scrollSlack() + panAlongPage()
+
+        private fun panAlongPage(): Float =
+            if (isPageTransformed()) LassoGeometry.panAlongPage(pagePanX, pagePanY, pageScale, pageRotation) else 0f
 
         // Zoomed in or turned sideways, less paper fits on screen; let one finger scroll to the page's ends.
         private fun scrollSlack(): Float =

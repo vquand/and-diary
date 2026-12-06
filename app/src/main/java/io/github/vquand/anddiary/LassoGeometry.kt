@@ -248,6 +248,16 @@ internal object LassoGeometry {
     }
 
     /**
+     * Paper distance along the page's own y axis that a screen pan ([panX], [panY]) moves the page,
+     * for a page drawn at [scale] and rotated [rotationDeg] (clockwise, as `Matrix.postRotate`).
+     * The page then shows what it would at scroll offset `offset - panAlongPage(...)`.
+     */
+    fun panAlongPage(panX: Float, panY: Float, scale: Float, rotationDeg: Float): Float {
+        val r = Math.toRadians(rotationDeg.toDouble())
+        return ((cos(r) * panY - sin(r) * panX) / scale).toFloat()
+    }
+
+    /**
      * Normalizes an angle in degrees to (-180, 180].
      */
     fun normalizeAngle(degrees: Float): Float {
