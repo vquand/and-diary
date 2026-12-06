@@ -1472,15 +1472,11 @@ internal class CloudflareSyncEngine(
         }
     }
 
-    private fun isMediaBackedKind(kind: PaperItemKind): Boolean =
-        kind == PaperItemKind.PHOTO ||
-            kind == PaperItemKind.VIDEO ||
-            kind == PaperItemKind.AUDIO ||
-            kind == PaperItemKind.CONTOUR
+    private fun isMediaBackedKind(kind: PaperItemKind): Boolean = kind.isMediaBacked
 
     private fun contentTypeFor(kind: PaperItemKind, filename: String): String = when (kind) {
         PaperItemKind.PHOTO -> "image/webp"
-        PaperItemKind.CONTOUR -> "application/json; charset=utf-8"
+        PaperItemKind.CONTOUR, PaperItemKind.SONG -> "application/json; charset=utf-8"
         PaperItemKind.VIDEO -> if (filename.endsWith(".webm", true)) "video/webm" else "video/mp4"
         PaperItemKind.AUDIO -> if (filename.endsWith(".mp3", true)) "audio/mpeg" else "audio/mp4"
         else -> "application/octet-stream"

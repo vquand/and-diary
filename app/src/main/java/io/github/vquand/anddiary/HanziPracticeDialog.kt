@@ -28,6 +28,10 @@ internal object HanziPracticeDialog {
         word: HanziWord,
         onCompleted: (Int) -> Unit,
         onDismiss: () -> Unit,
+        // false: an info card (stroke order, readings, meaning) with no writing.
+        practice: Boolean = true,
+        // Filled Kai stroke shapes matching word.strokes one-to-one; null draws median lines.
+        outlines: List<android.graphics.Path>? = null,
     ): Dialog {
         val density = context.resources.displayMetrics.density
         val dp = { v: Int -> (v * density).roundToInt() }
@@ -47,7 +51,10 @@ internal object HanziPracticeDialog {
             setTextColor(COLOR_MUTED)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
-            text = context.getString(R.string.hanzi_initial_status, word.strokes.size)
+            text = context.getString(
+                if (practice) R.string.hanzi_initial_status else R.string.hanzi_info_status,
+                word.strokes.size,
+            )
         }
 
         val canvasView = HanziPracticeCanvas(
@@ -58,6 +65,8 @@ internal object HanziPracticeDialog {
                 statusView.setTextColor(if (accent) COLOR_ACCENT else COLOR_MUTED)
             },
             onCompleted = onCompleted,
+            practice = practice,
+            outlines = outlines?.takeIf { it.size == word.strokes.size },
         )
 
         // Header: character + pinyin / Hán-Việt / meaning + close
@@ -115,9 +124,9 @@ internal object HanziPracticeDialog {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             addView(animateChip, LinearLayout.LayoutParams(0, dp(38), 1.25f).apply { marginEnd = dp(6) })
-            addView(hintChip, LinearLayout.LayoutParams(0, dp(38), 0.9f).apply { marginEnd = dp(6) })
-            addView(guideChip, LinearLayout.LayoutParams(0, dp(38), 0.95f).apply { marginEnd = dp(6) })
-            addView(resetChip, LinearLayout.LayoutParams(0, dp(38), 0.9f))
+            if (practice) addView(hintChip, LinearLayout.LayoutParams(0, dp(38), 0.9f).apply { marginEnd = dp(6) })
+            addView(guideChip, LinearLayout.LayoutParams(0, dp(38), 0.95f).apply { if (practice) marginEnd = dp(6) })
+            if (practice) addView(resetChip, LinearLayout.LayoutParams(0, dp(38), 0.9f))
         }
 
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -181,7 +190,22 @@ private class HanziPracticeCanvas(
     private val word: HanziWord,
     private val onStatus: (String, Boolean) -> Unit,
     private val onCompleted: (Int) -> Unit,
+    private val practice: Boolean,
+    private val outlines: List<Path>?,
 ) : View(context) {
+    private val guideFill = HanziGlyph.fillPaint(0xffe2d9c8.toInt())
+    private val inkFill = HanziGlyph.fillPaint(0xff272320.toInt())
+    private val accentFill = HanziGlyph.fillPaint(0xff984631.toInt())
+    private val accentGrow = HanziGlyph.growPaint(0xff984631.toInt())
+
+    /** Runs [block] with the canvas in the 0–100 box. */
+    private inline fun inBox(canvas: Canvas, block: () -> Unit) {
+        val save = canvas.save()
+        canvas.scale(width / 100f, height / 100f)
+        block()
+        canvas.restoreToCount(save)
+    }
+
     private val density = resources.displayMetrics.density
     private var showGuide = true
 
@@ -295,7 +319,7 @@ private class HanziPracticeCanvas(
                     if (animator === animation) {
                         animProgress = -1f
                         animator = null
-                        updatePracticePrompt()
+                        if (practice) updatePracticePrompt() else onStatus(context.getString(R.string.hanzi_info_status, word.strokes.size), false)
                         invalidate()
                     }
                 }
@@ -347,33 +371,58 @@ private class HanziPracticeCanvas(
 
         // Silhouette guide
         if (showGuide) {
-            for (stroke in word.strokes) {
-                drawNormalizedStroke(canvas, stroke, 1f, guideStrokePaint, drawTip = false)
+            if (outlines != null) {
+                inBox(canvas) { for (o in outlines) canvas.drawPath(o, guideFill) }
+            } else {
+                for (stroke in word.strokes) {
+                    drawNormalizedStroke(canvas, stroke, 1f, guideStrokePaint, drawTip = false)
+                }
             }
         }
 
         if (animProgress >= 0f) {
             // Full stroke-order animation
             val fullCount = animProgress.toInt().coerceAtMost(word.strokes.size)
+            val frac = (animProgress - fullCount).coerceIn(0f, 1f)
+            if (outlines != null) {
+                inBox(canvas) {
+                    for (i in 0 until fullCount) canvas.drawPath(outlines[i], inkFill)
+                    if (fullCount < word.strokes.size) {
+                        HanziGlyph.drawGrowing(canvas, outlines[fullCount], word.strokes[fullCount], frac, accentGrow)
+                    }
+                }
+                return
+            }
             for (i in 0 until fullCount) {
                 drawNormalizedStroke(canvas, word.strokes[i], 1f, inkStrokePaint, drawTip = false)
             }
             if (fullCount < word.strokes.size) {
-                val frac = (animProgress - fullCount).coerceIn(0f, 1f)
                 drawNormalizedStroke(canvas, word.strokes[fullCount], frac, accentStrokePaint, drawTip = true)
             }
             return
         }
 
         // Practice mode: draw matched strokes
-        for (i in 0 until matchedCount) {
-            drawNormalizedStroke(canvas, word.strokes[i], 1f, inkStrokePaint, drawTip = false)
+        if (outlines != null) {
+            inBox(canvas) { for (i in 0 until matchedCount) canvas.drawPath(outlines[i], inkFill) }
+        } else {
+            for (i in 0 until matchedCount) {
+                drawNormalizedStroke(canvas, word.strokes[i], 1f, inkStrokePaint, drawTip = false)
+            }
         }
 
         // Optional hint stroke
         if (hintStrokeIndex in word.strokes.indices) {
             val stroke = word.strokes[hintStrokeIndex]
-            drawNormalizedStroke(canvas, stroke, hintProgress.coerceIn(0.05f, 1f), accentStrokePaint, drawTip = true)
+            if (outlines != null) {
+                val progress = hintProgress.coerceIn(0.05f, 1f)
+                inBox(canvas) {
+                    if (progress >= 1f) canvas.drawPath(outlines[hintStrokeIndex], accentFill)
+                    else HanziGlyph.drawGrowing(canvas, outlines[hintStrokeIndex], stroke, progress, accentGrow)
+                }
+            } else {
+                drawNormalizedStroke(canvas, stroke, hintProgress.coerceIn(0.05f, 1f), accentStrokePaint, drawTip = true)
+            }
             val start = stroke.first()
             canvas.drawCircle(start.first / 100f * w, start.second / 100f * h, 6f * density, dotPaint)
         }
@@ -404,7 +453,7 @@ private class HanziPracticeCanvas(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (width <= 0 || height <= 0) return false
+        if (!practice || width <= 0 || height <= 0) return false
         val nx = (event.x / width.toFloat() * 100f).coerceIn(0f, 100f)
         val ny = (event.y / height.toFloat() * 100f).coerceIn(0f, 100f)
 

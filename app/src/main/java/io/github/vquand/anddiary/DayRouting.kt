@@ -18,11 +18,12 @@ internal object BackgroundItemSaveLogic {
         newItem: PaperItem,
     ): List<PaperItem>? = if (existingItemId != null) {
         if (existing.none { it.id == existingItemId }) {
-            null
+            // A song whose first insert failed comes back with its next save; callers check the token first.
+            if (newItem.kind == PaperItemKind.SONG) existing + newItem else null
         } else {
             existing.map { current ->
                 if (current.id == existingItemId) {
-                    current.copy(ref = newItem.ref, label = newItem.label, durationMs = newItem.durationMs)
+                    current.copy(ref = newItem.ref, label = newItem.label, durationMs = newItem.durationMs, score = newItem.score)
                 } else {
                     current
                 }

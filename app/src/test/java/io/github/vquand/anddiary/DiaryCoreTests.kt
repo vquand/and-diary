@@ -787,6 +787,9 @@ class DiaryCoreTests {
         assertTrue(DiarySettings.isPluginEnabled(7, DiaryPlugin.HANZI))
         assertTrue(DiarySettings.isPluginEnabled(7, DiaryPlugin.CONTOUR_3D))
         assertTrue(DiarySettings.isPluginEnabled(7, DiaryPlugin.WASHI_TAPE))
+        assertTrue(DiarySettings.isPluginEnabled(8, DiaryPlugin.SONG))
+        assertFalse(DiarySettings.isPluginEnabled(8, DiaryPlugin.HANZI))
+        assertFalse(DiarySettings.isPluginEnabled(7, DiaryPlugin.SONG))
     }
 
     @Test

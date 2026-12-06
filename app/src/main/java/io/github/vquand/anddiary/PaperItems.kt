@@ -37,7 +37,14 @@ internal enum class PaperItemKind(val wire: String) {
     HANZI("hanzi"),
     CONTOUR("contour"),
     WASHI_TAPE("washi_tape"),
+    SONG("song"),
     ;
+
+    /** Its `ref` names a file in `files/media/<date>/`: pruned, synced, and deleted with the item. */
+    val isMediaBacked: Boolean get() = this == PHOTO || this == VIDEO || this == AUDIO || this == CONTOUR || this == SONG
+
+    /** Draws fixed-size contents, so it is moved and rotated but never resized or pinch-scaled. */
+    val isFixedSize: Boolean get() = this == AUDIO || this == SONG
 
     companion object {
         fun fromWire(value: String): PaperItemKind? = entries.firstOrNull { it.wire == value }
@@ -138,8 +145,8 @@ internal data class PaperItem(
     val ref: String,
     val label: String,
     /**
-     * Media duration in ms for video/audio; overloaded as stroke count for hanzi/contour
-     * and as [WashiEdgeStyle.wireCode] for [PaperItemKind.WASHI_TAPE].
+     * Media duration in ms for video/audio; overloaded as stroke count for hanzi/contour,
+     * Han character count for song, and as [WashiEdgeStyle.wireCode] for [PaperItemKind.WASHI_TAPE].
      */
     val durationMs: Long,
     val x: Float,
@@ -357,6 +364,29 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
         )
     }
 
+    fun createSong(document: SongDocument, id: String, centerX: Float, centerY: Float, maxWidth: Float, density: Float): PaperItem {
+        val width = minOf(maxWidth, 280f * density).coerceAtLeast(210f * density)
+        val height = 72f * density
+        return PaperItem(
+            id = id,
+            kind = PaperItemKind.SONG,
+            ref = writeMediaJson("song.json", document.toJson()),
+            label = document.label,
+            durationMs = document.lines.sumOf { line -> line.count(SongLyrics::isHan) }.toLong(),
+            x = (centerX - width / 2f).coerceAtLeast(8f * density),
+            y = (centerY - height / 2f).coerceAtLeast(8f * density),
+            width = width,
+            height = height,
+            score = document.averageScore(),
+        )
+    }
+
+    fun readSong(item: PaperItem): SongDocument? {
+        val file = mediaFile(item)
+        if (!file.exists()) return null
+        return runCatching { SongDocument.fromJson(file.readText(Charsets.UTF_8)) }.getOrNull()
+    }
+
     fun readContour(item: PaperItem): ContourDocument? {
         val file = mediaFile(item)
         if (!file.exists()) return null
@@ -365,8 +395,11 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
         }.getOrNull()
     }
 
-    private fun writeContourFile(document: ContourDocument): String {
-        val filename = "${UUID.randomUUID()}.contour.json"
+    private fun writeContourFile(document: ContourDocument): String = writeMediaJson("contour.json", document.toJson())
+
+    /** Writes a new immutable `<uuid>.<suffix>` media file; an edit gets a new name so sync sees a new blob. */
+    private fun writeMediaJson(suffix: String, json: String): String {
+        val filename = "${UUID.randomUUID()}.$suffix"
         val destination = File(mediaDir, filename)
         state.lock.withLock {
             state.protect(filename)
@@ -376,7 +409,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
         var stream: FileOutputStream? = null
         var succeeded = false
         try {
-            val payload = document.toJson().toByteArray(Charsets.UTF_8)
+            val payload = json.toByteArray(Charsets.UTF_8)
             stream = atomic.startWrite()
             stream.write(payload)
             stream.flush()
@@ -431,6 +464,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
                 PaperItemKind.HANZI -> "Hanzi"
                 PaperItemKind.CONTOUR -> "Contour"
                 PaperItemKind.WASHI_TAPE -> "Washi Tape"
+                PaperItemKind.SONG -> "Song"
             }
 
             var durationMs = 0L
@@ -487,7 +521,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
                     targetHeight = 58f * density
                 }
 
-                PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE -> {
+                PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE, PaperItemKind.SONG -> {
                     targetWidth = 76f * density
                     targetHeight = 76f * density
                 }
@@ -522,14 +556,14 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
     }
 
     fun cachedBitmap(item: PaperItem): Bitmap? {
-        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI) return null
+        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI || item.kind == PaperItemKind.SONG) return null
         if (item.kind == PaperItemKind.STICKER) return cachedStickerBitmap(item.ref)
         if (item.kind == PaperItemKind.WASHI_TAPE) return cachedWashiBitmap(item.ref)
         return mediaBitmaps.get(mediaBitmapKey(item))
     }
 
     fun hasBitmapEntry(item: PaperItem): Boolean {
-        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI) return true
+        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI || item.kind == PaperItemKind.SONG) return true
         if (item.kind == PaperItemKind.STICKER) {
             return stickerBitmaps.get(item.ref) != null || synchronized(failedStickers) { item.ref in failedStickers }
         }
@@ -541,7 +575,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
     }
 
     fun loadBitmap(item: PaperItem): Bitmap? {
-        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI) return null
+        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI || item.kind == PaperItemKind.SONG) return null
         if (item.kind == PaperItemKind.STICKER) return loadStickerBitmap(item.ref)
         if (item.kind == PaperItemKind.WASHI_TAPE) return loadWashiBitmap(item.ref)
         val key = mediaBitmapKey(item)

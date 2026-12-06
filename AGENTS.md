@@ -51,6 +51,7 @@ app/                        Android application module
     DiaryBrushes.kt         pen, brush, eraser, swatches, sizes
     HanziPracticeDialog.kt  stroke practice UI
     HanziStrokeMatcher.kt   stroke scoring
+    SongPractice.kt         song plugin: LRCLIB search, stroke bank, .song.json, lane practice view
     DiaryActivity.kt        NativeActivity, document picker, system bars, settings JNI
     DiarySettings.kt        palette and toolbar preferences on the Android side
     CloudflareSync.kt       optional sync: transport, engine, sync_meta.json, token cipher
@@ -60,6 +61,10 @@ app/                        Android application module
   src/test/java/.../DiaryCoreTests.kt
 assets/stickers/            catalog.json, classic WebP, sprite sheets
 assets/hanzi/words.json     practice characters and normalized strokes
+assets/hanzi/pinyin.txt.gz  word and character pinyin (CC-CEDICT CC BY-SA + Unihan kMandarin; tools/import_pinyin.py); packaged inflated as hanzi/pinyin.txt
+assets/hanzi/info.txt.gz    Hán-Việt by pinyin and English meaning per character (hanviet-pinyin-wordlist MIT + Unihan; tools/import_hanzi_info.py); packaged inflated as hanzi/info.txt
+assets/hanzi/outlines.bin.gz filled Kai stroke outlines paired with strokes.txt (Make Me a Hanzi, Arphic PL; tools/import_hanzi_outlines.py); packaged inflated as hanzi/outlines.bin. Song lane silhouettes, hints, and HanziPracticeDialog draw these
+assets/hanzi/strokes.txt.gz stroke medians for ~9.5k characters (Make Me a Hanzi, Arphic PL; tools/import_hanzi_strokes.py); packaged inflated as hanzi/strokes.txt
 app/src/debug/res/          debug-only overrides: label "Diary (debug)", red-framed icon
 sync-worker/                self-hosted Cloudflare Worker (D1 + R2) and scripts/setup.sh
 ```
@@ -73,11 +78,13 @@ Trust the code over PLAN.md.
 Shipped on the writing page:
 
 - Pen, brush, eraser, select. Finger drawing is off until **Finger** is toggled. A finger otherwise scrolls.
+- Palm rejection (`PalmGuard`): on the page and the song sheet, a finger touch is ignored while the S Pen hovers, within 1 s of the pen last being seen, or when its touch major exceeds 40dp. Debug builds log each decision under tag `DiaryPalm`.
 - S Pen side button and `TOOL_TYPE_ERASER` erase. Samsung also sends motion actions 211–214 while the side button is held (`InkSheet` constants).
 - With nothing selected, two fingers zoom (0.5×–4×), rotate, and pan the page at once (`Paper.pageGesture`). Rotation snaps to multiples of 45° within 6°. The page drawn on the desk is as wide as the view or the widest content, whichever is larger. Back at 1× and 0°, the pan resets and folds into the scroll offset. One finger still scrolls along the page's own axis. The view resets when the day changes, or from **Reset zoom and rotation** in the ⋯ menu (shown while the page is transformed), and is not saved.
 - Pen and brush color, plus pen, brush, and eraser size, live in shared preferences `diary_toolbox`. The eraser has no saved color. Stroke color and brush kind are stored in the `.ink` file, so a later color change affects new strokes only.
 - Undo and redo, 50 snapshots, in memory for the open day. The files on disk hold the latest saved state.
-- Stickers, photo, video, audio, and hanzi cards as paper items.
+- Stickers, photo, video, audio, hanzi, and song cards as paper items.
+- **Song** plugin (Settings → Plugins, off by default): search lrclib.net, pick a song with Han lyrics, and write it. Each lyric row shows the target text with small pinyin above each character (longest CC-CEDICT word match, so polyphones read in context), then a 64dp lane (2 rules) with a silhouette cell per Han character. Strokes use the soft brush with pressure and must match the next expected stroke in order; a wrong stroke is dropped and the expected one flashes. Fingers scroll the lyrics; a stylus writes. A pen tap on a character (lane cell or model character) selects it; a row of three buttons floats above its pinyin: hint (next stroke, or the whole stroke order of a finished character), info (`HanziPracticeDialog` with `practice = false`: large character, pinyin, Hán-Việt, meaning, stroke-order animation), and rewrite (clears its ink and makes it current). Progress saves after each finished line and on close. A song card with `score > 0` lights the calendar hanzi badge.
 - Select: freehand lasso over ink and items, drag to move, corner handle to resize with the aspect ratio locked (audio has no resize handle), delete handle. Two fingers rotate, pinch-scale, and pan the selection. Item `rotation` is stored in `.items`. Tap an audio clip to play it on the page, a video to open it in a dialog, or a hanzi card to practice.
 - **Export selection** (⋯ menu, with a selection) writes the current selection to `Pictures/Diary` as PNG, JPEG, or WebP. With no selection the item reads **Export diary** and exports the whole page: the view width (wider if content written in landscape sticks out), from the top to the lowest stroke or item plus three ruled lines (96dp). Its dialog previews the current viewport, cropped to fill the frame. Imported photos are re-encoded as WebP.
 - The copy handle at the selection's top-left corner (right of the contour gear) opens the same dialog in copy mode: background only, then **Copy to clipboard**. The PNG goes to `cache/clipboard/` (only the latest is kept) and is served read-only by `ClipboardImageProvider` (`${applicationId}.clipboard`, not exported). The last format and background persist in `diary_toolbox` (`export_format`, `export_background`).
@@ -87,7 +94,7 @@ Shipped on the writing page:
 Shipped around the page:
 
 - Vertical month list, Monday-first grids, today ring, entry dots for `YYYY-MM-DD.ink` or `.items`.
-- Hanzi badge when an items file contains a `"kind":"hanzi"` object whose `score` is greater than 0.
+- Hanzi badge when an items file contains a `"kind":"hanzi"` or `"kind":"song"` object whose `score` is greater than 0.
 - Long-press (and secondary click) opens the pin picker. Pins and dots are independent.
 - Optional Cloudflare sync of entries, media, pins, and settings to the user's own Worker (Settings → Cloud sync). Last write wins per day; unsynced local edits that lose are copied to `files/sync_conflicts/`.
 - Settings: theme auto/light/dark, toolbar icon-only / icon-and-label / label-only, seven date formats. Rust saves `files/settings.txt` and pushes palette integers to Kotlin.
@@ -96,13 +103,14 @@ Still only in PLAN.md: choosable paper templates (blank, ruled, square grid, 田
 
 ## Data on device
 
-All of this is app-private internal storage (`context.filesDir`). `android:allowBackup="false"`. The manifest requests `INTERNET` and `ACCESS_NETWORK_STATE` solely for the optional self-hosted Cloudflare sync (`CloudflareSync.kt`, `sync-worker/`); it makes no request until the user saves a URL and token in Settings. Sync state lives in `files/sync_meta.json`. Credentials sit in shared preferences `diary_sync_config`, with the bearer token AES-GCM encrypted under an Android Keystore key (`TokenCipher`). It declares `WRITE_EXTERNAL_STORAGE` with `maxSdkVersion="28"` so Gallery export can work through Android 9; newer releases use MediaStore. Do not add analytics, accounts, or any other network use, and do not turn backup on, unless the task explicitly changes that product decision. Do not log diary contents.
+All of this is app-private internal storage (`context.filesDir`). `android:allowBackup="false"`. The manifest requests `INTERNET` and `ACCESS_NETWORK_STATE` for two optional features: the self-hosted Cloudflare sync (`CloudflareSync.kt`, `sync-worker/`), which makes no request until the user saves a URL and token in Settings, and the Song plugin's lyrics search (`LrclibClient`), which sends only the typed query to `lrclib.net` when the user taps Search. Sync state lives in `files/sync_meta.json`. Credentials sit in shared preferences `diary_sync_config`, with the bearer token AES-GCM encrypted under an Android Keystore key (`TokenCipher`). It declares `WRITE_EXTERNAL_STORAGE` with `maxSdkVersion="28"` so Gallery export can work through Android 9; newer releases use MediaStore. Do not add analytics, accounts, or any other network use, and do not turn backup on, unless the task explicitly changes that product decision. Do not log diary contents.
 
 | Path | Format |
 | --- | --- |
 | `files/entries/YYYY-MM-DD.ink` | Big-endian (`DataOutputStream`). Magic `0x41444931` (`ADI1`), then a stroke count, then records. Each record is brush kind (1 byte; 0 pen, 1 soft brush), ARGB color, size, epsilon, payload length (int), then that many AndroidX `StrokeInputBatch` bytes. The 17-byte record header is the kind byte plus four 4-byte fields. Empty days delete the file. |
-| `files/entries/YYYY-MM-DD.items` | JSON array of `{id, kind, ref, label, durationMs, x, y, width, height, rotation, score}`. `rotation` defaults to 0. Kinds: `sticker`, `photo`, `video`, `audio`, `hanzi`. |
+| `files/entries/YYYY-MM-DD.items` | JSON array of `{id, kind, ref, label, durationMs, x, y, width, height, rotation, score}`. `rotation` defaults to 0. Kinds: `sticker`, `photo`, `video`, `audio`, `hanzi`, `contour`, `washi_tape`, `song`. |
 | `files/media/YYYY-MM-DD/` | Copies of picked media. Item `ref` is the filename. Unused files are pruned when leaving a day. |
+| `files/media/YYYY-MM-DD/<uuid>.song.json` | Song practice, `v` 1: `title`, `artist`, `source` (`lrclib:<id>`), `lines`, and `ink` (`l` line, `c` char offset, `k` ARGB, `s` score, `b` base64 `StrokeInputBatch` in the cell's 0–100 box). Every save writes a new file and swaps the item `ref`, as contours do. The item stores the Han character count in `durationMs` and the mean stroke score in `score`. |
 | `files/pins/YYYY-MM-DD.pin` | One byte, the `Pin` discriminant (1–13). Ids are stable. |
 | `files/settings.txt` | `theme=`, `toolbar=`, `date_format=` lines. Missing file means defaults. This is the source of truth. |
 | `files/sync_meta.json` | Sync cursor and per-day, pin, media, and settings `updatedAt`/dirty/sha256 state. Deleted when the sync URL changes or sync is disconnected. |

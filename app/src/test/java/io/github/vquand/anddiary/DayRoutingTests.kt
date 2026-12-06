@@ -320,7 +320,7 @@ class DayRoutingTests {
             label = "smooth", durationMs = 3, x = 10f, y = 10f, width = 200f, height = 150f,
         )
         val items = mutableListOf(existing)
-        val updated = existing.copy(ref = "new.contour.json", label = "block", durationMs = 5)
+        val updated = existing.copy(ref = "new.contour.json", label = "block", durationMs = 5, score = 72, x = 99f)
 
         val outcome = DayRouting.mergeItemToDiskUnderLock(
             state = state,
@@ -335,6 +335,18 @@ class DayRoutingTests {
         assertEquals(1, items.size)
         assertEquals("new.contour.json", items[0].ref)
         assertEquals("block", items[0].label)
+        assertEquals(72, items[0].score)
+        assertEquals(10f, items[0].x)
+    }
+
+    @Test
+    fun mergeReAddsSongWhoseFirstInsertFailed() {
+        val song = PaperItem(
+            id = "s1", kind = PaperItemKind.SONG, ref = "b.song.json", label = "Song",
+            durationMs = 4, x = 0f, y = 0f, width = 300f, height = 80f, score = 50,
+        )
+        val merged = BackgroundItemSaveLogic.mergeItemIntoList(emptyList(), "s1", song)
+        assertEquals(listOf(song), merged)
     }
 
     @Test

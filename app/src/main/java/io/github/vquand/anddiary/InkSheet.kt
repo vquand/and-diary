@@ -47,7 +47,6 @@ import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import java.time.LocalDate
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.withLock
@@ -77,6 +76,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     private var stickerDialog: Dialog? = null
     private var hanziDialog: Dialog? = null
     private var contourDialog: Dialog? = null
+    private var songDialog: Dialog? = null
     private var brushBankDialog: Dialog? = null
     private var exportDialog: Dialog? = null
 
@@ -93,6 +93,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     }
     private val contourButton = ActionChip(context, R.string.contour_button, ToolIconKind.CONTOUR).apply {
         contentDescription = context.getString(R.string.contour_description)
+    }
+    private val songButton = ActionChip(context, R.string.song_button, ToolIconKind.SONG).apply {
+        contentDescription = context.getString(R.string.song_description)
     }
     private val washiButton = ActionChip(context, R.string.washi_button, ToolIconKind.WASHI_TAPE).apply {
         contentDescription = context.getString(R.string.washi_description)
@@ -231,6 +234,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         contourButton.setOnClickListener {
             openContourEditor(existingItem = null)
         }
+        songButton.setOnClickListener { openSongPractice(existingItem = null) }
         washiButton.setOnClickListener {
             if (isSwitchingDate) return@setOnClickListener
             paper.cancelGesture()
@@ -279,6 +283,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             addView(mediaButton, chipParams(marginEndDp = 6))
             addView(hanziButton, chipParams(marginEndDp = 6))
             addView(contourButton, chipParams(marginEndDp = 6))
+            addView(songButton, chipParams(marginEndDp = 6))
             addView(washiButton, chipParams(marginEndDp = 10))
             addView(View(context), LayoutParams(0, 1, 1f))
             addView(fingerButton, chipParams(marginEndDp = 8))
@@ -375,6 +380,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         stickerDialog?.dismiss()
         hanziDialog?.dismiss()
         contourDialog?.dismiss()
+        songDialog?.dismiss()
         brushBankDialog?.dismiss()
         exportDialog?.dismiss()
         clearDialog?.dismiss()
@@ -477,6 +483,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         hanziDialog = null
         contourDialog?.dismiss()
         contourDialog = null
+        songDialog?.dismiss()
+        songDialog = null
         brushBankDialog?.dismiss()
         brushBankDialog = null
         exportDialog?.dismiss()
@@ -520,22 +528,136 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         }
     }
 
+    private var hanziOpenSeq = 0L
+    private var songOpenSeq = 0L
+
     private fun openHanziPractice(item: PaperItem) {
         if (isSwitchingDate) return
-        val word = itemsStore.hanziCatalog.find(item.ref) ?: return
+        val listed = itemsStore.hanziCatalog.find(item.ref) ?: return
         hidePopovers()
         paper.cancelGesture()
         hanziDialog?.dismiss()
-        hanziDialog = HanziPracticeDialog.show(
+        val date = currentDate
+        val seq = ++hanziOpenSeq
+        val gen = DayState.of(date).clearGen.get()
+        ioExecutor.execute {
+            // The bank's medians pair with the filled outlines; words.json strokes stay the fallback.
+            val chars = setOf(listed.char)
+            val outlines = runCatching { HanziOutlines.load(context, chars)[listed.char] }.getOrNull()
+            val medians = runCatching { HanziStrokeBank.load(context, chars)[listed.char] }.getOrNull()
+            val paired = outlines != null && medians != null && outlines.size == medians.size
+            mainHandler.post {
+                // A later tap wins, whichever load finishes last.
+                if (seq != hanziOpenSeq || !isAttachedToWindow || isSwitchingDate || currentDate != date) return@post
+                if (DayState.of(date).clearGen.get() != gen || !paper.hasItem(item.id)) return@post
+                hanziDialog?.dismiss()
+                var shown: Dialog? = null
+                shown = HanziPracticeDialog.show(
+                    context = context,
+                    word = if (paired) listed.copy(strokes = medians!!) else listed,
+                    onCompleted = { score -> paper.markHanziCompleted(item.id, score) },
+                    onDismiss = {
+                        if (hanziDialog === shown) hanziDialog = null
+                        updateToolbar()
+                    },
+                    outlines = if (paired) outlines else null,
+                )
+                hanziDialog = shown
+                updateToolbar()
+            }
+        }
+    }
+
+    private fun openSongPractice(existingItem: PaperItem?) {
+        if (isSwitchingDate) return
+        hidePopovers()
+        paper.cancelGesture()
+        if (existingItem == null) {
+            if (!ensureCanQueueInsert()) return
+            showSongDialog(null, currentDate, itemsStore, UUID.randomUUID().toString(), null)
+            return
+        }
+        val date = currentDate
+        val store = itemsStore
+        val seq = ++songOpenSeq
+        val gen = DayState.of(date).clearGen.get()
+        // A save still in flight holds a newer document than the file on disk; it is dropped when that
+        // save finishes (the card then points at the new file), fails, or is cancelled.
+        (contourRegistry.pendingDoc(date to existingItem.id) as? PendingSong)?.let {
+            showSongDialog(it.doc.copy(), date, store, existingItem.id, existingItem.ref)
+            return
+        }
+        ioExecutor.execute {
+            val doc = store.readSong(existingItem)
+            mainHandler.post {
+                // A later tap wins; a cleared day or a deleted card opens nothing.
+                if (seq != songOpenSeq || !isAttachedToWindow || isSwitchingDate || currentDate != date) return@post
+                if (DayState.of(date).clearGen.get() != gen || !paper.hasItem(existingItem.id)) return@post
+                if (doc == null) {
+                    // Never open a blank song over an existing one: saving it would drop the practice.
+                    Toast.makeText(context, R.string.ink_load_failed, Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                showSongDialog(doc, date, store, existingItem.id, existingItem.ref)
+            }
+        }
+    }
+
+    /** [baseRef] is the card's file when opened; null for a new song. */
+    private fun showSongDialog(
+        initial: SongDocument?,
+        targetDate: LocalDate,
+        targetStore: PaperItemsStore,
+        itemId: String,
+        baseRef: String?,
+    ) {
+        songDialog?.dismiss()
+        var exists = baseRef != null
+        var shown: Dialog? = null
+        shown = SongPracticeDialog.show(
             context = context,
-            word = word,
-            onCompleted = { score -> paper.markHanziCompleted(item.id, score) },
+            initial = initial,
+            brushFamily = brushes.softBrushFamily,
+            brushColor = brushes.brushColor,
+            onSave = { doc ->
+                saveSongAsync(targetDate, targetStore, itemId, exists, doc)
+                exists = true
+            },
             onDismiss = {
-                hanziDialog = null
+                // A replaced dialog's dismiss arrives late; keep the newer one.
+                if (songDialog === shown) songDialog = null
                 updateToolbar()
             },
         )
+        songDialog = shown
         updateToolbar()
+    }
+
+    private fun saveSongAsync(
+        targetDate: LocalDate,
+        targetStore: PaperItemsStore,
+        itemId: String,
+        exists: Boolean,
+        document: SongDocument,
+    ) {
+        val (centerX, centerY) = paper.viewportCenter()
+        val maxWidth = paper.maxNewItemWidth()
+        val onSheet = paper.sheetClamp()
+        enqueueBackgroundItemSave(
+            targetDate = targetDate,
+            targetStore = targetStore,
+            startGen = DayState.of(targetDate).clearGen.get(),
+            existingItemId = itemId.takeIf { exists },
+            failureLogTag = "DiarySong",
+            failureLogMessage = "Could not save song practice",
+            failureToastRes = R.string.song_save_failed,
+            songDocument = document.takeIf { exists },
+        ) { registerCreated ->
+            // For an existing card only ref, label, count, and score are merged into it.
+            val item = onSheet(targetStore.createSong(document, itemId, centerX, centerY, maxWidth, density))
+            registerCreated(item)
+            item to null
+        }
     }
 
     private fun openContourEditor(existingItem: PaperItem?) {
@@ -547,7 +669,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         val initialDoc = if (existingItem == null) {
             ContourDocument()
         } else {
-            contourRegistry.pendingDoc(currentDate to existingItem.id)?.document
+            (contourRegistry.pendingDoc(currentDate to existingItem.id) as? PendingContour)?.document
                 ?: itemsStore.readContour(existingItem)
                 ?: run {
                     // Never open a blank editor over an existing contour: saving it would overwrite the original.
@@ -654,6 +776,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         contourDocument: ContourDocument? = null,
         contourHeightmap: ContourHeightmap? = null,
         contourVoxels: VoxelHeightmap? = null,
+        songDocument: SongDocument? = null,
         work: (registerCreated: (PaperItem) -> Unit) -> Pair<PaperItem, PreloadedContour?>,
     ) {
         val tokenKey = existingItemId?.let { targetDate to it }
@@ -662,7 +785,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             contourRegistry.begin(
                 key,
                 token,
-                contourDocument?.let { PendingContour(token, it, contourHeightmap, contourVoxels) },
+                contourDocument?.let { PendingContour(token, it, contourHeightmap, contourVoxels) }
+                    ?: songDocument?.let(::PendingSong),
             )
             token
         }
@@ -1017,7 +1141,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             PaperItemKind.PHOTO -> "image/*"
             PaperItemKind.VIDEO -> "video/*"
             PaperItemKind.AUDIO -> "audio/*"
-            PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE -> return
+            PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE, PaperItemKind.SONG -> return
         }
         activity.launchMediaPicker(mime) { uri ->
             if (uri != null) importMediaAsync(uri, kind)
@@ -1155,6 +1279,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         if (hanziEnabled) {
             hanziButton.update(active = hanziDialog?.isShowing == true, enabled = true, palette = palette, toolbarMode = toolbarMode)
         }
+        val songEnabled = DiarySettings.isPluginEnabled(pluginsMask, DiaryPlugin.SONG)
+        songButton.visibility = if (songEnabled) VISIBLE else GONE
+        if (songEnabled) {
+            songButton.update(active = songDialog?.isShowing == true, enabled = true, palette = palette, toolbarMode = toolbarMode)
+        }
         val contourEnabled = DiarySettings.isPluginEnabled(pluginsMask, DiaryPlugin.CONTOUR_3D)
         contourButton.visibility = if (contourEnabled) VISIBLE else GONE
         if (contourEnabled) {
@@ -1185,6 +1314,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     private fun dp(value: Int) = (value * density).roundToInt()
 
     private data class HistorySnapshot(val strokes: List<Stroke>, val items: List<PaperItem>)
+
     private data class Drawing(val pointerId: Int, val strokeId: InProgressStrokeId)
     private data class WashiPulling(
         val pointerId: Int,
@@ -1237,12 +1367,17 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         val heightmap: ContourHeightmap,
         val voxels: VoxelHeightmap?,
     )
+    /** Newest unsaved document of a card whose background save is in flight. */
+    private sealed interface PendingDoc
+
+    private class PendingSong(val doc: SongDocument) : PendingDoc
+
     private data class PendingContour(
         val token: Long,
         val document: ContourDocument,
         val heightmap: ContourHeightmap?,
         val voxels: VoxelHeightmap?,
-    )
+    ) : PendingDoc
     private data class PendingBackgroundCommit(
         val targetStore: PaperItemsStore,
         val startGen: Int,
@@ -1316,6 +1451,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     }
 
     private inner class Paper : FrameLayout(context) {
+        private val palmGuard = PalmGuard(density)
+        /** Pointers rejected as a resting palm; they must not count toward two-finger gestures. */
+        private val palmPointers = HashSet<Int>()
         var fingerInk = false
         var activeTool = DiaryTool.PEN
         private val ink = InProgressStrokesView(context).apply {
@@ -1594,11 +1732,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         private fun collectMediaRefs(itemList: List<PaperItem>, out: MutableSet<String>) {
             for (item in itemList) {
-                if (item.kind == PaperItemKind.PHOTO ||
-                    item.kind == PaperItemKind.VIDEO ||
-                    item.kind == PaperItemKind.AUDIO ||
-                    item.kind == PaperItemKind.CONTOUR
-                ) {
+                if (item.kind.isMediaBacked) {
                     out.add(item.ref)
                 }
             }
@@ -1805,7 +1939,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         private fun selectionAllowsResize(): Boolean =
             selectedStrokeIndices.isNotEmpty() ||
-                items.any { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO }
+                // Audio and song cards draw fixed-size contents.
+                items.any { it.id in selectedItemIds && !it.kind.isFixedSize }
 
         private fun selectionAllowsRotate(): Boolean =
             items.none { it.id in selectedItemIds && it.kind == PaperItemKind.CONTOUR }
@@ -1975,7 +2110,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private fun cancelContourSavesFor(from: List<PaperItem>, to: List<PaperItem>) {
             val next = to.associateBy { it.id }
             for (item in from) {
-                if (item.kind != PaperItemKind.CONTOUR) continue
+                if (item.kind != PaperItemKind.CONTOUR && item.kind != PaperItemKind.SONG) continue
                 if (next[item.id]?.ref != item.ref) {
                     cancelContourSave(currentDate, item.id)
                     clearFinalizingContourPreview(item.id)
@@ -1983,7 +2118,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
             val prev = from.mapTo(mutableSetOf()) { it.id }
             for (item in to) {
-                if (item.kind == PaperItemKind.CONTOUR && item.id !in prev) {
+                if ((item.kind == PaperItemKind.CONTOUR || item.kind == PaperItemKind.SONG) && item.id !in prev) {
                     cancelContourSave(currentDate, item.id)
                     clearFinalizingContourPreview(item.id)
                 }
@@ -2021,11 +2156,26 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             durationMs: Long,
             preloaded: PreloadedContour? = null,
             showError: Boolean = true,
+            score: Int = 0,
         ): Boolean {
             val current = items.firstOrNull { it.id == itemId } ?: return false
-            val updatedItem = current.copy(ref = ref, label = label, durationMs = durationMs)
+            val updatedItem = current.copy(ref = ref, label = label, durationMs = durationMs, score = score)
             val previous = HistorySnapshot(strokes, items)
             val updated = items.map { if (it.id == itemId) updatedItem else it }
+            if (current.kind == PaperItemKind.SONG) {
+                // Song progress is not a page edit: no undo step, and history keeps pointing at the newest file.
+                if (!save(strokes, updated, showError = showError)) return false
+                fun repoint(snapshot: HistorySnapshot) = snapshot.copy(
+                    items = snapshot.items.map { if (it.id == itemId) it.copy(ref = ref, label = label, durationMs = durationMs, score = score) else it },
+                )
+                val undo = undoStack.map(::repoint)
+                val redo = redoStack.map(::repoint)
+                undoStack.clear(); undoStack.addAll(undo)
+                redoStack.clear(); redoStack.addAll(redo)
+                recomputeSelectionBounds()
+                invalidate()
+                return true
+            }
             if (!commitChange(previous, strokes, updated, showError = showError)) return false
             preloadedContours.remove(current.ref)
             pendingPreloadedContours.keys.removeAll { it.idOrRef == itemId }
@@ -2114,7 +2264,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 notifyCommitFailure(commit)
                 return
             }
-            val applied = if (commit.existingItemId != null) {
+            // A song card whose first insert failed is re-added by its next save (the token is still live,
+            // so the card was never deleted); without this every later line save of the session is lost.
+            val upsertSong = commit.item.kind == PaperItemKind.SONG && commit.existingItemId != null &&
+                items.none { it.id == commit.existingItemId }
+            val applied = if (commit.existingItemId != null && !upsertSong) {
                 replaceContourContent(
                     commit.existingItemId,
                     commit.item.ref,
@@ -2122,6 +2276,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     commit.item.durationMs,
                     commit.preloaded,
                     showError = false,
+                    score = commit.item.score,
                 )
             } else {
                 addImportedItem(commit.item, commit.preloaded, showError = false)
@@ -2208,7 +2363,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 } else {
                     LassoGeometry.clampGroupScale(
                         transform.scale,
-                        items.filter { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO }.map { it.width },
+                        items.filter { it.id in selectedItemIds && !it.kind.isFixedSize }.map { it.width },
                         minW,
                         maxItemW,
                     )
@@ -2218,7 +2373,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 canvas.concat(liveMatrix)
                 val hasScale = clampedScale != 1f
                 for (item in items) {
-                    val fixedThickness = item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.WASHI_TAPE
+                    val fixedThickness = item.kind.isFixedSize || item.kind == PaperItemKind.WASHI_TAPE
                     if (item.id in selectedItemIds && (!hasScale || !fixedThickness)) {
                         itemRenderer.drawItem(canvas, item, itemsStore, mediaPlayback.playingAudioId, orbitBitmapFor(item.id), ::requestItemBitmap)
                     }
@@ -2229,7 +2384,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     }
                 }
                 val single = singleSelectedItem()
-                val singleIsFixedThickness = single != null && (single.kind == PaperItemKind.AUDIO || single.kind == PaperItemKind.WASHI_TAPE)
+                val singleIsFixedThickness = single != null && (single.kind.isFixedSize || single.kind == PaperItemKind.WASHI_TAPE)
                 if (!hasScale || !singleIsFixedThickness) {
                     single?.let { itemRenderer.drawSelectionHandles(canvas, it, showCornerHandles = contourOrbit?.itemId != it.id) }
                         ?: selectionBounds?.let { itemRenderer.drawAreaSelectionHandles(canvas, it, selectionAllowsResize()) }
@@ -2240,7 +2395,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     val pt = FloatArray(2)
                     for (item in items) {
                         if (item.id !in selectedItemIds) continue
-                        if (item.kind != PaperItemKind.AUDIO && item.kind != PaperItemKind.WASHI_TAPE) continue
+                        if (!item.kind.isFixedSize && item.kind != PaperItemKind.WASHI_TAPE) continue
                         pt[0] = item.x + item.width / 2f
                         pt[1] = item.y + item.height / 2f
                         liveMatrix.mapPoints(pt)
@@ -2457,24 +2612,39 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         override fun onInterceptTouchEvent(event: MotionEvent) = true
 
+        override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+            palmGuard.track(event)
+            return super.dispatchHoverEvent(event)
+        }
+
         @SuppressLint("ClickableViewAccessibility") // Ink uses pointer positions and has no click action.
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (!readable || isSwitchingDate) return false
+            palmGuard.track(event)
             val index = event.actionIndex
-            val action = when (event.actionMasked) {
-                SAMSUNG_ACTION_PEN_DOWN -> MotionEvent.ACTION_DOWN
-                SAMSUNG_ACTION_PEN_MOVE -> MotionEvent.ACTION_MOVE
-                SAMSUNG_ACTION_PEN_UP -> MotionEvent.ACTION_UP
-                SAMSUNG_ACTION_PEN_CANCEL -> MotionEvent.ACTION_CANCEL
-                else -> event.actionMasked
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> palmPointers.clear()
+                MotionEvent.ACTION_POINTER_UP -> if (palmPointers.remove(event.getPointerId(index))) return true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val wasPalm = palmPointers.remove(event.getPointerId(index))
+                    palmPointers.clear()
+                    if (wasPalm && event.actionMasked == MotionEvent.ACTION_UP) return true
+                }
             }
+            val action = SamsungPen.action(event)
             when (action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    // A resting palm must neither scroll, zoom, nor cancel the pen's stroke.
+                    if (palmGuard.isPalm(event, index)) {
+                        palmPointers.add(event.getPointerId(index))
+                        return true
+                    }
                     val pointer = event.getPointerId(index)
                     val tool = event.getToolType(index)
                     val stylus = tool == MotionEvent.TOOL_TYPE_STYLUS
-                    val stylusEraser = event.actionMasked == SAMSUNG_ACTION_PEN_DOWN || isStylusEraserButton(event, tool)
-                    val first = action == MotionEvent.ACTION_DOWN
+                    val stylusEraser = event.actionMasked == SamsungPen.ACTION_PEN_DOWN || isStylusEraserButton(event, tool)
+                    // A finger beside a resting palm acts as the first touch, so it can still scroll or write.
+                    val first = action == MotionEvent.ACTION_DOWN || event.pointerCount - 1 == palmPointers.size
                     downViewX = event.getX(index)
                     downViewY = event.getY(index)
                     val (paperX, paperY) = toPaper(downViewX, downViewY)
@@ -2482,7 +2652,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     if (first) cancelGesture()
 
                     // Two-finger rotate & scale on any active selection (single sticker/item or lasso area).
-                    if (!first && event.pointerCount == 2) {
+                    if (!first && event.pointerCount == 2 && palmPointers.isEmpty()) {
                         fun isNonFingerPointer(pointerId: Int): Boolean {
                             val idx = event.findPointerIndex(pointerId)
                             return idx == -1 || event.getToolType(idx) != MotionEvent.TOOL_TYPE_FINGER
@@ -2872,6 +3042,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                 PaperItemKind.VIDEO -> playVideo(drag.startItem)
                                 PaperItemKind.AUDIO -> toggleAudio(drag.startItem)
                                 PaperItemKind.HANZI -> openHanziPractice(drag.startItem)
+                                PaperItemKind.SONG -> openSongPractice(drag.startItem)
                                 else -> Unit
                             }
                         }
@@ -2917,6 +3088,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                     PaperItemKind.VIDEO -> playVideo(tap.item)
                                     PaperItemKind.AUDIO -> toggleAudio(tap.item)
                                     PaperItemKind.HANZI -> openHanziPractice(tap.item)
+                                    PaperItemKind.SONG -> openSongPractice(tap.item)
                                     PaperItemKind.CONTOUR -> {
                                         selectedItemIds = setOf(tap.item.id)
                                         selectedStrokeIndices = emptySet()
@@ -3072,7 +3244,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             // Clamp transform.scale once for the whole selection before building the matrix,
             // so item centers, item sizes, stroke points, and stroke widths share one scale.
             val resizableWidths = preItems
-                .filter { it.id in selectedItemIds && it.kind != PaperItemKind.AUDIO }
+                .filter { it.id in selectedItemIds && !it.kind.isFixedSize }
                 .map { it.width }
             val clampedScale = LassoGeometry.clampGroupScale(transform.scale, resizableWidths, minW, maxItemW)
 
@@ -3092,7 +3264,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 pt[0] = cx
                 pt[1] = cy
                 matrix.mapPoints(pt)
-                val itemScale = if (item.kind == PaperItemKind.AUDIO) 1f else clampedScale
+                val itemScale = if (item.kind.isFixedSize) 1f else clampedScale
                 val newW = (item.width * itemScale).coerceIn(minW, maxItemW)
                 val ratio = if (item.width > 0f) newW / item.width else 1f
                 val newH = if (item.kind == PaperItemKind.WASHI_TAPE) {
@@ -3333,7 +3505,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 val top = single.y - pad
                 val bottom = single.y + single.height + pad
 
-                val distResize = if (single.kind != PaperItemKind.AUDIO) {
+                val distResize = if (!single.kind.isFixedSize) {
                     hypot((localX - right).toDouble(), (localY - bottom).toDouble()).toFloat()
                 } else {
                     Float.POSITIVE_INFINITY
@@ -3453,7 +3625,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         hypot((lx - cx).toDouble(), (ly - cy).toDouble()) <= 28f * density
                     }
 
-                    PaperItemKind.HANZI, PaperItemKind.CONTOUR -> {
+                    PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.SONG -> {
                         lx >= item.x && lx <= item.x + item.width &&
                             ly >= item.y && ly <= item.y + item.height
                     }
@@ -3633,19 +3805,19 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         /** The document of a save that has not landed yet, when its terrain is already built (orbit saves or preloaded). */
         private fun pendingPreloaded(item: PaperItem): PreloadedContour? {
-            val pending = contourRegistry.pendingDoc(currentDate to item.id) ?: return null
+            val pending = contourRegistry.pendingDoc(currentDate to item.id) as? PendingContour ?: return null
             return pending.heightmap?.let { PreloadedContour(pending.document, it, pending.voxels) }
                 ?: pendingPreloadedContours[PreloadKey(item.id, pending.token)]
         }
 
         private fun cachedPreloaded(item: PaperItem): PreloadedContour? =
-            if (contourRegistry.pendingDoc(currentDate to item.id) != null) pendingPreloaded(item) else preloadedContours[item.ref]
+            if (contourRegistry.pendingDoc(currentDate to item.id) is PendingContour) pendingPreloaded(item) else preloadedContours[item.ref]
 
         private fun preloadContourAsync(item: PaperItem, onLoaded: ((PreloadedContour) -> Unit)? = null) {
             val store = itemsStore
             val capturedDate = currentDate
             val capturedSeq = loadSeq
-            val pendingDoc = contourRegistry.pendingDoc(capturedDate to item.id)
+            val pendingDoc = contourRegistry.pendingDoc(capturedDate to item.id) as? PendingContour
             if (pendingDoc != null) {
                 // A newer, unsaved edit exists: start from it, never from the old file or cache.
                 pendingPreloaded(item)?.let { onLoaded?.invoke(it); return }
@@ -3841,6 +4013,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 redoStack.addLast(next)
             }
         }
+
+        fun hasItem(id: String): Boolean = items.any { it.id == id }
 
         fun clearDay() {
             pendingHistoryAction = null
@@ -4074,7 +4248,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         val entryWriteExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "DiaryEntryIO").apply { isDaemon = true }
         }
-        val contourRegistry = ContourSaveRegistry<PendingContour>()
+        val contourRegistry = ContourSaveRegistry<PendingDoc>()
+
+
         val nextContourToken = AtomicLong(1L)
 
         fun finishContourToken(key: Pair<LocalDate, String>?, token: Long?): Boolean =
@@ -4093,16 +4269,13 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         }
 
         fun deleteMediaFileIfBacked(store: PaperItemsStore, item: PaperItem) {
-            if (item.kind == PaperItemKind.PHOTO ||
-                item.kind == PaperItemKind.VIDEO ||
-                item.kind == PaperItemKind.AUDIO ||
-                item.kind == PaperItemKind.CONTOUR
-            ) {
+            if (item.kind.isMediaBacked) {
                 runCatching { store.mediaFile(item).delete() }
             }
         }
 
         fun failureToastForCommit(existingItemId: String?, item: PaperItem): Int = when {
+            item.kind == PaperItemKind.SONG -> R.string.song_save_failed
             existingItemId != null -> R.string.contour_save_failed
             item.kind == PaperItemKind.STICKER || item.kind == PaperItemKind.HANZI -> R.string.ink_save_failed
             else -> R.string.media_import_failed
@@ -4111,10 +4284,5 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         const val MIN_PAGE_SCALE = 0.5f
         const val MAX_PAGE_SCALE = 4f
 
-        // Samsung One UI sends custom MotionEvent actions when the S Pen side button is held.
-        const val SAMSUNG_ACTION_PEN_DOWN = 211
-        const val SAMSUNG_ACTION_PEN_UP = 212
-        const val SAMSUNG_ACTION_PEN_MOVE = 213
-        const val SAMSUNG_ACTION_PEN_CANCEL = 214
     }
 }
