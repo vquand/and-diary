@@ -947,6 +947,20 @@ class DiaryCoreTests {
     }
 
     @Test
+    fun lassoGeometryPlacesCopyIconOnTopLeftAwayFromDelete() {
+        val density = 2f
+        // Wide box: on the corner, or beside the contour gear.
+        assertEquals(100f, LassoGeometry.copyIconCenterX(100f, 500f, besideEdit = false, density = density), 0.01f)
+        assertEquals(160f, LassoGeometry.copyIconCenterX(100f, 500f, besideEdit = true, density = density), 0.01f)
+        // Narrow box: pushed left so it keeps 30dp from the delete icon.
+        val narrowRight = 140f
+        val copyCx = LassoGeometry.copyIconCenterX(100f, narrowRight, besideEdit = false, density = density)
+        assertEquals(LassoGeometry.deleteIconCenterX(narrowRight, density) - 30f * density, copyCx, 0.01f)
+        // Narrow contour: no room between gear and delete, so copy goes left of the gear.
+        assertEquals(100f - 30f * density, LassoGeometry.copyIconCenterX(100f, 204f, besideEdit = true, density = density), 0.01f)
+    }
+
+    @Test
     fun lassoGeometryLayoutsAndHitTestsDeleteConfirmPill() {
         val density = 2f
         val boxRight = 500f

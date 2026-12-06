@@ -37,7 +37,8 @@ app/                        Android application module
   src/main/java/io/github/vquand/anddiary/
     InkSheet.kt             toolbar, paper, gestures, undo, tools
     LassoGeometry.kt        lasso hit testing and rotation math
-    SelectionExporter.kt    save a selection to Pictures/Diary
+    SelectionExporter.kt    save a selection to Pictures/Diary or copy it to the clipboard
+    ClipboardImageProvider.kt  read-only provider for the copied PNG
     InkEntry.kt             .ink stroke file
     PaperItems.kt           .items JSON, sticker catalog, media copies, hanzi catalog
     PaperItemRenderer.kt    stickers, photos, media, hanzi cards on the page
@@ -77,7 +78,8 @@ Shipped on the writing page:
 - Undo and redo, 50 snapshots, in memory for the open day. The files on disk hold the latest saved state.
 - Stickers, photo, video, audio, and hanzi cards as paper items.
 - Select: freehand lasso over ink and items, drag to move, corner handle to resize with the aspect ratio locked (audio has no resize handle), delete handle. Two fingers rotate, pinch-scale, and pan the selection. Item `rotation` is stored in `.items`. Tap an audio clip to play it on the page, a video to open it in a dialog, or a hanzi card to practice.
-- **Save selection** writes the current selection to `Pictures/Diary` as PNG, JPEG, or WebP. Imported photos are re-encoded as WebP.
+- **Export selection** (⋯ menu, with a selection) writes the current selection to `Pictures/Diary` as PNG, JPEG, or WebP. With no selection the item reads **Export diary** and exports the whole page: the view width (wider if content written in landscape sticks out), from the top to the lowest stroke or item plus three ruled lines (96dp). Its dialog previews the current viewport, cropped to fill the frame. Imported photos are re-encoded as WebP.
+- The copy handle at the selection's top-left corner (right of the contour gear) opens the same dialog in copy mode: background only, then **Copy to clipboard**. The PNG goes to `cache/clipboard/` (only the latest is kept) and is served read-only by `ClipboardImageProvider` (`${applicationId}.clipboard`, not exported). The last format and background persist in `diary_toolbox` (`export_format`, `export_background`).
 - The page is one ruled sheet, about two viewports tall. `sheetHeight` is `height * 2`, and a resize keeps it from shrinking. It does not grow as you write. Horizontal guides are drawn every 32dp. There is no paper-template picker and no multi-section page.
 - **Delete this diary** clears that day's ink, items, and copied media after confirmation. It does not remove the calendar pin.
 
@@ -107,7 +109,7 @@ All of this is app-private internal storage (`context.filesDir`). `android:allow
 
 Writes go through a temp file or `AtomicFile`, then rename. Calendar dots appear only for exact `YYYY-MM-DD.ink` / `.items` names, not for `*.ink.new` or non-canonical dates. Keep that strictness.
 
-Shared preferences sit beside those files. `diary_toolbox` stores pen and brush color and size, plus eraser size. `diary_app_settings` stores `theme_mode` and `toolbar_mode`, written when Rust calls `applySettings`. It does not store the date format. Treat `files/settings.txt` as the source of truth and the preferences as the Android-side mirror.
+Shared preferences sit beside those files. `diary_toolbox` stores pen and brush color and size, eraser size, and the last selection export format and background. `diary_app_settings` stores `theme_mode` and `toolbar_mode`, written when Rust calls `applySettings`. It does not store the date format. Treat `files/settings.txt` as the source of truth and the preferences as the Android-side mirror.
 
 Sticker ids in `assets/stickers/catalog.json` are what saved items store. Classic pin artwork filenames match `src/pins.rs` and are `include_bytes!`'d as WebP in `src/stickers.rs`. Renaming a file or reusing an id for different art changes old diaries. See [assets/stickers/README.md](assets/stickers/README.md).
 
@@ -144,7 +146,7 @@ Release APK: `app/build/outputs/apk/release/app-release.apk`. It is signed when 
 - For new Android copy, add strings in `app/src/main/res/values/strings.xml`. Calendar and settings copy is mostly hardcoded in Rust. `HanziPracticeDialog` and `PaperItemRenderer` also hardcode a few English status lines. Put new copy with the neighboring text instead of adding another hardcoded island.
 - Keep entry files independent of the GPUI shell so a later UI change can still read them.
 - Prefer the existing atomic write pattern for anything stored in `filesDir`.
-- Images are WebP. Bundled artwork (stickers, washi tape, pins) ships as `.webp`. Every image that enters `files/media` is re-encoded to WebP on import (`PaperItemsStore.importPhotoAsWebp`, `webpCompressFormat()`). Never store the picked original or add a PNG/JPEG path for stored images. The PNG and JPEG choices in **Save selection** are Gallery export formats only.
+- Images are WebP. Bundled artwork (stickers, washi tape, pins) ships as `.webp`. Every image that enters `files/media` is re-encoded to WebP on import (`PaperItemsStore.importPhotoAsWebp`, `webpCompressFormat()`). Never store the picked original or add a PNG/JPEG path for stored images. The PNG and JPEG choices in **Export selection** / **Export diary** are Gallery export formats only.
 - Sync blobs are content-addressed by sha256. The worker passes it to R2 `put`, which rejects mismatched bytes, and the client checks the `X-Content-Sha256` header on download. `synced_at` is a cross-table monotonic counter assigned inside each write statement; keep the `/v1/changes` high-water read before the row queries.
 - Sync pushes each item on its own, so one failure never blocks the rest. The open day (`setActiveOpenDate`) is neither pulled nor pushed until its sheet closes. Media over 100 MB (`MAX_UPLOAD_BYTES`, the Cloudflare body limit) stays on the device. `SyncMetaStore.forDir` is the only way to open the sync state, because every caller must share one lock and cache. `CloudflareSyncManager` runs syncs on a single-thread executor; never hold a lock the UI thread takes while a sync is running.
 - Pin ids, sticker ids, the ink magic number, and the items JSON keys are on-disk formats. Bump them only with a compatible reader.

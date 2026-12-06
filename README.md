@@ -13,7 +13,7 @@ Diary is for people who want a private handwriting journal on a tablet: daily pa
 - Scroll the ruled page with a finger. Turn on **Finger** when you want to draw with a fingertip, which is handy on a phone.
 - Drop in stickers from five packs (capybara, lop rabbit, dogs, fluffy cats, and a classic set: 61 in all). Search by name or a tag such as happy, sleepy, or rain. The artwork is WebP.
 - Attach a photo, video, or audio clip from the document picker. The app keeps its own copy, and photos are stored as WebP. **Select** draws a lasso around ink and items, then moves that area. A corner handle resizes the selection — an item or a lassoed area — keeping the shape in proportion (audio has no resize handle). Two fingers rotate, pinch-scale, and slide a selection. Tap an audio clip to play it on the page, or a video to open it in a player.
-- With a selection active, open **⋯** and choose **Save selection**. The image can be PNG, JPEG, or WebP, with a transparent, plain, or ruled background, and it is saved to Gallery in `Pictures/Diary`.
+- With a selection active, open **⋯** and choose **Export selection**. With nothing selected, the same item reads **Export diary** and exports the whole page down to the last thing written. The image can be PNG, JPEG, or WebP, with a transparent, plain, or ruled background, and it is saved to Gallery in `Pictures/Diary`. The copy button at the selection's top-left corner puts a PNG on the clipboard instead. The dialog remembers your last choices.
 - Add a Chinese practice card. Each card is a 田字格 with pinyin, Hán-Việt, and a short meaning. You can animate the stroke order, show a hint, and trace the strokes. A finished card (any score above zero) leaves a small badge on that calendar day. The bundled set has twenty characters, starting with 永.
 - Step between days with the arrows, or hold the date and slide sideways to scrub. The header can follow the system date format, or a format you pick.
 - Long-press a date to pin it with a star, heart, flower, an important mark, a weather mark, or a small creature. Pins and writing dots are separate. Choose **Delete this diary** in the **⋯** menu to clear that day's page after a confirmation.
@@ -59,7 +59,7 @@ The app creates no account. It uses the network only if you connect your own Clo
 6. Use the arrows beside the date, or hold the date and slide, to visit another day. Writing saves as you go.
 7. Tap **Calendar** to return to the month. Long-press a date to add, replace, or remove its pin.
 8. Open **Settings** from the calendar or from a day to change theme, toolbar labels, and date format.
-9. To keep a piece of the page, select it, open **⋯**, and choose **Save selection**. To empty a day, choose **Delete this diary** and confirm. That removes the page. It leaves a calendar pin in place until you remove the pin yourself.
+9. To keep a piece of the page, select it, open **⋯**, and choose **Export selection**. To empty a day, choose **Delete this diary** and confirm. That removes the page. It leaves a calendar pin in place until you remove the pin yourself.
 
 ## Privacy and where pages live
 

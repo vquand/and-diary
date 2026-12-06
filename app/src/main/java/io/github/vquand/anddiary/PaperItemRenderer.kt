@@ -514,6 +514,10 @@ internal class PaperItemRenderer(
             canvas.drawCircle(box.left, box.top, handleR, badgeFill)
             drawGearIcon(canvas, box.left, box.top)
         }
+        val copyCx = LassoGeometry.copyIconCenterX(box.left, box.right, allowEdit, density)
+        badgeFill.color = paperPalette.accent
+        canvas.drawCircle(copyCx, box.top, handleR, badgeFill)
+        drawCopyIcon(canvas, copyCx, box.top)
 
         badgeFill.color = paperPalette.muted
         canvas.drawCircle(box.right, box.top, handleR, badgeFill)
@@ -521,7 +525,7 @@ internal class PaperItemRenderer(
         canvas.drawText("×", box.right, baseline, badgeText)
 
         if (confirmingDelete) {
-            val minInlineLeft = if (allowEdit) box.left + 20f * density else Float.NEGATIVE_INFINITY
+            val minInlineLeft = maxOf(copyCx, if (allowEdit) box.left else copyCx) + 20f * density
             val pill = LassoGeometry.deleteConfirmPillBounds(box.right, box.top, density, minPillLeft, minInlineLeft, minPillTop)
             val pillRadius = (pill.bottom - pill.top) / 2f
             val pillCenterY = (pill.top + pill.bottom) / 2f
@@ -582,6 +586,22 @@ internal class PaperItemRenderer(
             cardStroke.strokeWidth = prevWidth
             cardStroke.strokeCap = prevCap
             cardStroke.strokeJoin = prevJoin
+        }
+    }
+
+    private fun drawCopyIcon(canvas: Canvas, cx: Float, cy: Float) {
+        withCardStroke(paperPalette.paper, 1.4f * density) {
+            val r = 1.2f * density
+            // Back sheet (top-left) peeking out, front sheet (bottom-right) whole.
+            trianglePath.reset()
+            trianglePath.moveTo(cx - 1.6f * density, cy - 3.0f * density)
+            trianglePath.lineTo(cx - 1.6f * density, cy - 4.6f * density)
+            trianglePath.lineTo(cx + 4.6f * density, cy - 4.6f * density)
+            trianglePath.lineTo(cx + 4.6f * density, cy + 1.6f * density)
+            trianglePath.lineTo(cx + 3.0f * density, cy + 1.6f * density)
+            canvas.drawPath(trianglePath, cardStroke)
+            pillRect.set(cx - 4.6f * density, cy - 3.0f * density, cx + 3.0f * density, cy + 4.6f * density)
+            canvas.drawRoundRect(pillRect, r, r, cardStroke)
         }
     }
 
