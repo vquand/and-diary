@@ -141,9 +141,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         visibility = GONE
     }
     private val saveSelectionItem = TextView(context).apply {
-        setText(R.string.save_selection)
+        setText(R.string.export_selection)
         setTextColor(palette.text)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        isSingleLine = true
         gravity = Gravity.CENTER_VERTICAL
         minHeight = dp(44)
         setPadding(dp(14), 0, dp(14), 0)
@@ -821,22 +822,53 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         }
     }
 
-    private fun openExportSelectionDialog() {
+    private fun openExportSelectionDialog(copyMode: Boolean = false) {
         if (isSwitchingDate) return
         hidePopovers()
         paper.cancelGesture()
         if (exportDialog?.isShowing == true) return
-        val snapshot = paper.selectionExportSnapshot() ?: return
+        val wholeDiary = !copyMode && !paper.hasSelection
+        val snapshot = (if (wholeDiary) paper.diaryExportSnapshot() else paper.selectionExportSnapshot()) ?: return
         exportDialog = SelectionExporter.showDialog(
             context = context,
             date = currentDate,
             palette = palette,
-            onConfirm = { request -> exportSelectionAsync(snapshot, request) },
+            titleRes = when {
+                copyMode -> R.string.copy_selection
+                wholeDiary -> R.string.export_diary
+                else -> R.string.export_selection
+            },
+            onConfirm = { request ->
+                exportSelectionAsync(snapshot, request, copyMode)
+            },
             onDismiss = { exportDialog = null },
+            copyMode = copyMode,
+            requestPreview = if (wholeDiary) paper.viewportExportSnapshot()?.let { view -> { bg, show -> renderPreviewAsync(view, bg, show) } } else null,
         )
     }
 
-    private fun exportSelectionAsync(snapshot: SelectionExportSnapshot, request: ExportRequest) {
+    private fun renderPreviewAsync(snapshot: SelectionExportSnapshot, background: ExportBackground, show: (Bitmap) -> Unit) {
+        val targetStore = itemsStore
+        ioExecutor.execute {
+            try {
+                val bitmap = SelectionExporter.renderSelection(
+                    snapshot = snapshot,
+                    request = ExportRequest("", ExportFormat.PNG, background),
+                    itemsStore = targetStore,
+                    density = density,
+                    paperPalette = DiaryPalette.LIGHT,
+                    textureStore = brushes.textureStore,
+                    maxDim = 720,
+                )
+                mainHandler.post { show(bitmap) }
+            } catch (error: Exception) {
+                Log.e("DiaryExport", "Could not render export preview", error)
+            }
+        }
+    }
+
+    /** Gallery export, or with [copyMode] a PNG on the clipboard (no storage permission needed). */
+    private fun exportSelectionAsync(snapshot: SelectionExportSnapshot, request: ExportRequest, copyMode: Boolean = false) {
         val targetStore = itemsStore
         val runExport = {
             // Keep the exported items' files safe from a prune until the export has read them.
@@ -846,26 +878,29 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             try {
                 ioExecutor.execute {
                     try {
-                        val savedName = SelectionExporter.exportToGallery(
-                            context = context,
-                            snapshot = snapshot,
-                            request = request,
-                            itemsStore = targetStore,
-                            density = density,
-                            paperPalette = DiaryPalette.LIGHT,
-                            textureStore = brushes.textureStore,
-                        )
-                        mainHandler.post {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.export_saved, savedName),
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                        val message = if (copyMode) {
+                            SelectionExporter.copyToClipboard(
+                                context, snapshot, request, targetStore, density, DiaryPalette.LIGHT, brushes.textureStore,
+                            )
+                            // Android 13+ shows its own clipboard confirmation.
+                            if (Build.VERSION.SDK_INT < 33) context.getString(R.string.export_copied) else null
+                        } else {
+                            val savedName = SelectionExporter.exportToGallery(
+                                context, snapshot, request, targetStore, density, DiaryPalette.LIGHT, brushes.textureStore,
+                            )
+                            context.getString(R.string.export_saved, savedName)
+                        }
+                        if (message != null) {
+                            mainHandler.post { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
                         }
                     } catch (error: Exception) {
                         Log.e("DiaryExport", "Could not export selection", error)
                         mainHandler.post {
-                            Toast.makeText(context, R.string.export_failed, Toast.LENGTH_LONG).show()
+                            Toast.makeText(
+                                context,
+                                if (copyMode) R.string.export_copy_failed else R.string.export_failed,
+                                Toast.LENGTH_LONG,
+                            ).show()
                         }
                     } finally {
                         releaseRefs()
@@ -876,7 +911,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 throw error
             }
         }
-        if (Build.VERSION.SDK_INT < 29) {
+        if (!copyMode && Build.VERSION.SDK_INT < 29) {
             val activity = context as? DiaryActivity
             if (activity != null) {
                 activity.requestLegacyStoragePermission { granted ->
@@ -1036,7 +1071,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
             popover.bind(paper.activeTool)
         } else if (target === moreMenu) {
-            val showExport = paper.hasSelection
+            val showExport = paper.hasSelection || paper.hasContent
+            saveSelectionItem.setText(if (paper.hasSelection) R.string.export_selection else R.string.export_diary)
             saveSelectionItem.visibility = if (showExport) VISIBLE else GONE
             moreMenuDivider.visibility = if (showExport) VISIBLE else GONE
         }
@@ -1150,7 +1186,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         var erasedAny: Boolean = false,
     )
     private enum class DragMode { MOVE, RESIZE }
-    private enum class TopHandleAction { CLOSE, DELETE, CONFIRM_OK, CONFIRM_NOT_OK }
+    private enum class TopHandleAction { CLOSE, DELETE, COPY, CONFIRM_OK, CONFIRM_NOT_OK }
     private enum class HistoryAction { UNDO, REDO }
     private data class ItemDrag(
         val pointerId: Int,
@@ -1643,6 +1679,45 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 bounds = RectF(bounds),
                 strokes = selectedStrokes,
                 items = selectedItems,
+            )
+        }
+
+        /** Whole page: view width (or wider content), from the top down to the lowest content plus three 32dp ruled lines. */
+        fun diaryExportSnapshot(): SelectionExportSnapshot? {
+            if (strokes.isEmpty() && items.isEmpty()) return null
+            // Content written in landscape can sit past a portrait view's right edge; keep it.
+            var maxX = width.toFloat()
+            var maxY = 0f
+            for (item in items) {
+                val b = LassoGeometry.rotatedRectBounds(item.x, item.y, item.width, item.height, item.rotation)
+                maxX = maxOf(maxX, b[2])
+                maxY = maxOf(maxY, b[3])
+            }
+            for (stroke in strokes) {
+                stroke.shape.computeBoundingBox()?.let {
+                    maxX = maxOf(maxX, it.xMax)
+                    maxY = maxOf(maxY, it.yMax)
+                }
+            }
+            if (maxX > width) maxX += 12f * density
+            return SelectionExportSnapshot(
+                date = currentDate,
+                bounds = RectF(0f, 0f, maxX, maxY + 3 * 32f * density),
+                strokes = strokes,
+                items = items,
+                cropPad = 0f,
+            )
+        }
+
+        /** What is on screen now, for the Export diary preview. */
+        fun viewportExportSnapshot(): SelectionExportSnapshot? {
+            if (strokes.isEmpty() && items.isEmpty()) return null
+            return SelectionExportSnapshot(
+                date = currentDate,
+                bounds = RectF(0f, offset, width.toFloat(), offset + height),
+                strokes = strokes,
+                items = items,
+                cropPad = 0f,
             )
         }
 
@@ -2936,6 +3011,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             localY: Float,
             boxRight: Float,
             boxTop: Float,
+            copyCx: Float,
             minPillLeft: Float,
             minInlineLeft: Float,
             minPillTop: Float,
@@ -2951,17 +3027,21 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 }
             }
             val distClose = hypot((localX - boxRight).toDouble(), (localY - boxTop).toDouble()).toFloat()
+            val distCopy = hypot((localX - copyCx).toDouble(), (localY - boxTop).toDouble()).toFloat()
             val deleteCx = LassoGeometry.deleteIconCenterX(boxRight, density)
             val distDelete = if (!confirmingDelete) {
                 hypot((localX - deleteCx).toDouble(), (localY - boxTop).toDouble()).toFloat()
             } else {
                 Float.POSITIVE_INFINITY
             }
-            if (distClose <= handleHitR && distClose <= distDelete && distClose <= distOther) {
+            if (distClose <= handleHitR && distClose <= distDelete && distClose <= distCopy && distClose <= distOther) {
                 return TopHandleAction.CLOSE
             }
-            if (!confirmingDelete && distDelete <= handleHitR && distDelete < distClose && distDelete <= distOther) {
+            if (!confirmingDelete && distDelete <= handleHitR && distDelete < distClose && distDelete <= distCopy && distDelete <= distOther) {
                 return TopHandleAction.DELETE
+            }
+            if (distCopy <= handleHitR && distCopy < distClose && distCopy < distDelete && distCopy < distOther) {
+                return TopHandleAction.COPY
             }
             return null
         }
@@ -2972,6 +3052,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 TopHandleAction.DELETE -> {
                     confirmingDelete = true
                     invalidate()
+                }
+                TopHandleAction.COPY -> {
+                    confirmingDelete = false
+                    // Open after this touch finishes; the dialog cancels the in-flight gesture.
+                    mainHandler.post { openExportSelectionDialog(copyMode = true) }
                 }
                 TopHandleAction.CONFIRM_OK -> deleteCurrentSelection()
                 TopHandleAction.CONFIRM_NOT_OK -> {
@@ -3006,9 +3091,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     Float.POSITIVE_INFINITY
                 }
                 val minPillLeft = if (single.rotation != 0f) Float.NEGATIVE_INFINITY else 4f * density
-                val minInlineLeft = if (single.kind == PaperItemKind.CONTOUR) left + 20f * density else Float.NEGATIVE_INFINITY
+                val copyCx = LassoGeometry.copyIconCenterX(left, right, single.kind == PaperItemKind.CONTOUR, density)
+                val minInlineLeft = maxOf(copyCx, if (single.kind == PaperItemKind.CONTOUR) left else copyCx) + 20f * density
                 val minPillTop = if (single.rotation != 0f) Float.NEGATIVE_INFINITY else offset + 4f * density
-                hitTestTopHandles(localX, localY, right, top, minPillLeft, minInlineLeft, minPillTop, minOf(distResize, distEdit))
+                hitTestTopHandles(localX, localY, right, top, copyCx, minPillLeft, minInlineLeft, minPillTop, minOf(distResize, distEdit))
                     ?.let { return applyTopHandleAction(it) }
 
                 if (confirmingDelete) {
@@ -3040,9 +3126,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 val bounds = selectionBounds
                 if (bounds != null) {
                     val pad = 6f * density
+                    val left = bounds.left - pad
                     val right = bounds.right + pad
                     val top = bounds.top - pad
                     val bottom = bounds.bottom + pad
+                    val copyCx = LassoGeometry.copyIconCenterX(left, right, false, density)
 
                     val distResize = if (selectionAllowsResize()) {
                         hypot((paperX - right).toDouble(), (paperY - bottom).toDouble()).toFloat()
@@ -3050,7 +3138,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         Float.POSITIVE_INFINITY
                     }
 
-                    hitTestTopHandles(paperX, paperY, right, top, 4f * density, Float.NEGATIVE_INFINITY, offset + 4f * density, distResize)
+                    hitTestTopHandles(paperX, paperY, right, top, copyCx, 4f * density, copyCx + 20f * density, offset + 4f * density, distResize)
                         ?.let { return applyTopHandleAction(it) }
 
                     if (confirmingDelete) {

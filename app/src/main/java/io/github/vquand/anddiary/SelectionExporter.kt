@@ -1,6 +1,8 @@
 package io.github.vquand.anddiary
 
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -19,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.ink.brush.TextureBitmapStore
@@ -61,6 +64,8 @@ internal data class SelectionExportSnapshot(
     val bounds: RectF,
     val strokes: List<Stroke>,
     val items: List<PaperItem>,
+    /** Margin around [bounds] in dp; null means the default 12dp. */
+    val cropPad: Float? = null,
 )
 
 internal data class ExportDimensions(
@@ -90,18 +95,30 @@ internal object SelectionExporter {
     fun suggestedBaseName(date: LocalDate): String =
         "diary_${date}_${UUID.randomUUID().toString().take(6)}"
 
+    private const val PREFS_NAME = "diary_toolbox"
+    private const val KEY_FORMAT = "export_format"
+    private const val KEY_BACKGROUND = "export_background"
+
+    /** [copyMode] shows only the background choice and a "Copy to clipboard" action; the clipboard always gets PNG. */
     fun showDialog(
         context: Context,
         date: LocalDate,
         palette: DiaryPalette,
         onConfirm: (ExportRequest) -> Unit,
         onDismiss: () -> Unit = {},
+        copyMode: Boolean = false,
+        titleRes: Int = R.string.export_selection,
+        /** Renders a small preview for a background off the UI thread and calls back on the UI thread. */
+        requestPreview: ((ExportBackground, (Bitmap) -> Unit) -> Unit)? = null,
     ): Dialog {
         val density = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).roundToInt()
 
-        var selectedFormat = ExportFormat.PNG
-        var selectedBackground = ExportBackground.TRANSPARENT
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        var selectedFormat = ExportFormat.entries.firstOrNull { it.name == prefs.getString(KEY_FORMAT, null) }
+            ?: ExportFormat.PNG
+        var selectedBackground = ExportBackground.entries.firstOrNull { it.name == prefs.getString(KEY_BACKGROUND, null) }
+            ?: ExportBackground.TRANSPARENT
         val defaultBase = suggestedBaseName(date)
 
         val root = LinearLayout(context).apply {
@@ -117,7 +134,7 @@ internal object SelectionExporter {
         // Title
         root.addView(
             TextView(context).apply {
-                setText(R.string.save_selection)
+                setText(titleRes)
                 setTextColor(palette.text)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
                 paint.isFakeBoldText = true
@@ -128,8 +145,45 @@ internal object SelectionExporter {
             ).apply { bottomMargin = dp(12) },
         )
 
+        // Preview, redrawn when the background changes; a newer request wins over a late older one.
+        var previewGen = 0
+        val previewView = requestPreview?.let {
+            ImageView(context).apply {
+                scaleType = ImageView.ScaleType.MATRIX
+                // Ink is dark, so even a transparent export previews on light paper.
+                background = GradientDrawable().apply {
+                    setColor(DiaryPalette.LIGHT.wash)
+                    setStroke(dp(1), palette.rule)
+                    cornerRadius = 8f * density
+                }
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+            }.also { view ->
+                root.addView(
+                    view,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(320)).apply { bottomMargin = dp(12) },
+                )
+            }
+        }
+        fun refreshPreview() {
+            val view = previewView ?: return
+            val gen = ++previewGen
+            requestPreview?.invoke(selectedBackground) { bitmap ->
+                if (gen != previewGen) return@invoke
+                // Fill the frame (cover), top-aligned and centered across; the bottom or sides may be cut.
+                val boxW = (view.width - view.paddingLeft - view.paddingRight).toFloat()
+                val boxH = (view.height - view.paddingTop - view.paddingBottom).toFloat()
+                val scale = max(boxW / bitmap.width, boxH / bitmap.height)
+                view.imageMatrix = Matrix().apply {
+                    setScale(scale, scale)
+                    postTranslate((boxW - bitmap.width * scale) / 2f, 0f)
+                }
+                view.setImageBitmap(bitmap)
+            }
+        }
+
         // File name label + EditText
-        root.addView(sectionLabel(context, R.string.export_file_name, palette), labelParams(dp(4)))
+        val nameLabel = sectionLabel(context, R.string.export_file_name, palette)
+        root.addView(nameLabel, labelParams(dp(4)))
         val nameInput = EditText(context).apply {
             setText(defaultBase)
             setSelection(defaultBase.length)
@@ -154,7 +208,8 @@ internal object SelectionExporter {
         )
 
         // Format selector
-        root.addView(sectionLabel(context, R.string.export_format, palette), labelParams(dp(6)))
+        val formatLabel = sectionLabel(context, R.string.export_format, palette)
+        root.addView(formatLabel, labelParams(dp(6)))
         val formatRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -195,8 +250,13 @@ internal object SelectionExporter {
             ).apply { bottomMargin = dp(10) },
         )
 
+        if (copyMode) {
+            for (view in listOf(nameLabel, nameInput, formatLabel, formatRow)) view.visibility = View.GONE
+        }
+
         fun updateNote() {
             jpegNote.visibility = if (
+                !copyMode &&
                 selectedFormat == ExportFormat.JPEG && selectedBackground == ExportBackground.TRANSPARENT
             ) {
                 View.VISIBLE
@@ -252,6 +312,7 @@ internal object SelectionExporter {
                 setOnClickListener {
                     selectedBackground = bg
                     styleBgChips()
+                    refreshPreview()
                 }
             }
             bgChips.add(bg to chip)
@@ -265,6 +326,7 @@ internal object SelectionExporter {
 
         styleFormatChips()
         styleBgChips()
+        refreshPreview()
 
         lateinit var dialog: Dialog
         val actionsRow = LinearLayout(context).apply {
@@ -280,7 +342,7 @@ internal object SelectionExporter {
             setOnClickListener { dialog.dismiss() }
         }
         val saveButton = TextView(context).apply {
-            setText(R.string.export_save)
+            setText(if (copyMode) R.string.export_copy else R.string.export_save)
             setTextColor(palette.paper)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             paint.isFakeBoldText = true
@@ -296,8 +358,14 @@ internal object SelectionExporter {
                     fallbackBase = defaultBase,
                     extension = selectedFormat.extension,
                 )
+                // Copy mode leaves the saved format alone; it only ever writes PNG.
+                prefs.edit().apply {
+                    if (!copyMode) putString(KEY_FORMAT, selectedFormat.name)
+                    putString(KEY_BACKGROUND, selectedBackground.name)
+                }.apply()
                 dialog.dismiss()
-                onConfirm(ExportRequest(finalName, selectedFormat, selectedBackground))
+                val format = if (copyMode) ExportFormat.PNG else selectedFormat
+                onConfirm(ExportRequest(finalName, format, selectedBackground))
             }
         }
         actionsRow.addView(cancelButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -313,7 +381,7 @@ internal object SelectionExporter {
         )
 
         dialog = Dialog(context).apply {
-            setContentView(root, ViewGroup.LayoutParams(dp(340), ViewGroup.LayoutParams.WRAP_CONTENT))
+            setContentView(root, ViewGroup.LayoutParams(minOf(dp(if (previewView != null) 520 else 340), context.resources.displayMetrics.widthPixels - dp(24)), ViewGroup.LayoutParams.WRAP_CONTENT))
             window?.setBackgroundDrawableResource(android.R.color.transparent)
             setCanceledOnTouchOutside(true)
             setOnDismissListener { onDismiss() }
@@ -331,7 +399,52 @@ internal object SelectionExporter {
         paperPalette: DiaryPalette,
         textureStore: TextureBitmapStore = TextureBitmapStore { null },
     ): String {
-        val pad = 12f * density
+        val bitmap = renderSelection(snapshot, request, itemsStore, density, paperPalette, textureStore)
+        try {
+            return saveBitmapToGallery(context, bitmap, request)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /** Renders the selection as PNG into the app cache and puts its content URI on the clipboard. */
+    fun copyToClipboard(
+        context: Context,
+        snapshot: SelectionExportSnapshot,
+        request: ExportRequest,
+        itemsStore: PaperItemsStore,
+        density: Float,
+        paperPalette: DiaryPalette,
+        textureStore: TextureBitmapStore = TextureBitmapStore { null },
+    ) {
+        val bitmap = renderSelection(snapshot, request.copy(format = ExportFormat.PNG), itemsStore, density, paperPalette, textureStore)
+        val file = try {
+            val dir = ClipboardImageProvider.dir(context)
+            if (!dir.exists() && !dir.mkdirs()) throw IOException("Could not create clipboard cache directory")
+            writeUniqueFile(dir, "${suggestedBaseName(snapshot.date)}.png") { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        val uri = ClipboardImageProvider.uriFor(context, file)
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+            ?: throw IOException("Clipboard unavailable")
+        clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, file.name, uri))
+        // Only the latest copy is on the clipboard; drop older images only after it is set.
+        file.parentFile?.listFiles()?.forEach { if (it != file) it.delete() }
+    }
+
+    fun renderSelection(
+        snapshot: SelectionExportSnapshot,
+        request: ExportRequest,
+        itemsStore: PaperItemsStore,
+        density: Float,
+        paperPalette: DiaryPalette,
+        textureStore: TextureBitmapStore,
+        maxDim: Int = MAX_EXPORT_DIM,
+    ): Bitmap {
+        val pad = (snapshot.cropPad ?: 12f) * density
         val crop = RectF(
             snapshot.bounds.left - pad,
             snapshot.bounds.top - pad,
@@ -340,7 +453,7 @@ internal object SelectionExporter {
         )
         val rawW = crop.width().coerceAtLeast(16f * density)
         val rawH = crop.height().coerceAtLeast(16f * density)
-        val dims = computeExportDimensions(rawW, rawH)
+        val dims = computeExportDimensions(rawW, rawH, maxDim)
         val renderScale = dims.renderScale
         val outW = dims.width
         val outH = dims.height
@@ -388,9 +501,10 @@ internal object SelectionExporter {
                 }
             }
 
-            return saveBitmapToGallery(context, bitmap, request)
-        } finally {
+            return bitmap
+        } catch (error: Throwable) {
             bitmap.recycle()
+            throw error
         }
     }
 
