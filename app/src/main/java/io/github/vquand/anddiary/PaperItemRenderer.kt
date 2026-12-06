@@ -201,26 +201,6 @@ internal class PaperItemRenderer(
 
             PaperItemKind.HANZI -> drawHanziCard(canvas, item, corner, itemsStore)
 
-            PaperItemKind.SONG -> {
-                val practiced = item.score > 0
-                cardFill.color = if (practiced) paperPalette.paper else paperPalette.paperSoft
-                canvas.drawRoundRect(rect, corner, corner, cardFill)
-                withCardStroke(if (practiced) paperPalette.accent else paperPalette.rule, cardStroke.strokeWidth) {
-                    canvas.drawRoundRect(rect, corner, corner, cardStroke)
-                }
-                val noteCx = rect.left + 28f * density
-                val noteCy = rect.centerY()
-                badgeFill.color = paperPalette.accent
-                canvas.drawCircle(noteCx, noteCy, 16f * density, badgeFill)
-                val noteBase = noteCy - (badgeText.descent() + badgeText.ascent()) / 2f
-                canvas.drawText("♪", noteCx, noteBase, badgeText)
-                val textX = rect.left + 54f * density
-                val maxTextW = (rect.right - textX - 10f * density).coerceAtLeast(24f * density)
-                canvas.drawText(ellipsize(item.label.ifBlank { "Song" }, labelPaint, maxTextW), textX, rect.centerY() - 3f * density, labelPaint)
-                val sub = if (practiced) "${item.durationMs} 字 · ${item.score}%" else "${item.durationMs} 字"
-                canvas.drawText(sub, textX, rect.centerY() + 15f * density, subLabelPaint)
-            }
-
             PaperItemKind.CONTOUR -> {
                 val bmp = overrideBitmap ?: itemsStore.cachedBitmap(item)
                 if (bmp != null) {
