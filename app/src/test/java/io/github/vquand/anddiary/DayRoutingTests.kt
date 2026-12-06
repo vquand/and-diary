@@ -320,7 +320,7 @@ class DayRoutingTests {
             label = "smooth", durationMs = 3, x = 10f, y = 10f, width = 200f, height = 150f,
         )
         val items = mutableListOf(existing)
-        val updated = existing.copy(ref = "new.contour.json", label = "block", durationMs = 5)
+        val updated = existing.copy(ref = "new.contour.json", label = "block", durationMs = 5, score = 72, x = 99f)
 
         val outcome = DayRouting.mergeItemToDiskUnderLock(
             state = state,
@@ -335,6 +335,8 @@ class DayRoutingTests {
         assertEquals(1, items.size)
         assertEquals("new.contour.json", items[0].ref)
         assertEquals("block", items[0].label)
+        assertEquals(72, items[0].score)
+        assertEquals(10f, items[0].x)
     }
 
     @Test

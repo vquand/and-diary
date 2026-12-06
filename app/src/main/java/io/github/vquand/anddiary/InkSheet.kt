@@ -529,6 +529,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         }
     }
 
+    private var hanziOpenSeq = 0L
+
     private fun openHanziPractice(item: PaperItem) {
         if (isSwitchingDate) return
         val listed = itemsStore.hanziCatalog.find(item.ref) ?: return
@@ -536,6 +538,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         paper.cancelGesture()
         hanziDialog?.dismiss()
         val date = currentDate
+        val seq = ++hanziOpenSeq
         ioExecutor.execute {
             // The bank's medians pair with the filled outlines; words.json strokes stay the fallback.
             val chars = setOf(listed.char)
@@ -543,7 +546,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             val medians = runCatching { HanziStrokeBank.load(context, chars)[listed.char] }.getOrNull()
             val paired = outlines != null && medians != null && outlines.size == medians.size
             mainHandler.post {
-                if (!isAttachedToWindow || isSwitchingDate || currentDate != date) return@post
+                // A later tap wins, whichever load finishes last.
+                if (seq != hanziOpenSeq || !isAttachedToWindow || isSwitchingDate || currentDate != date) return@post
                 hanziDialog?.dismiss()
                 var shown: Dialog? = null
                 shown = HanziPracticeDialog.show(
@@ -2102,7 +2106,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private fun cancelContourSavesFor(from: List<PaperItem>, to: List<PaperItem>) {
             val next = to.associateBy { it.id }
             for (item in from) {
-                if (item.kind != PaperItemKind.CONTOUR) continue
+                if (item.kind != PaperItemKind.CONTOUR && item.kind != PaperItemKind.SONG) continue
                 if (next[item.id]?.ref != item.ref) {
                     cancelContourSave(currentDate, item.id)
                     clearFinalizingContourPreview(item.id)
@@ -2110,7 +2114,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
             val prev = from.mapTo(mutableSetOf()) { it.id }
             for (item in to) {
-                if (item.kind == PaperItemKind.CONTOUR && item.id !in prev) {
+                if ((item.kind == PaperItemKind.CONTOUR || item.kind == PaperItemKind.SONG) && item.id !in prev) {
                     cancelContourSave(currentDate, item.id)
                     clearFinalizingContourPreview(item.id)
                 }
@@ -2637,7 +2641,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     val tool = event.getToolType(index)
                     val stylus = tool == MotionEvent.TOOL_TYPE_STYLUS
                     val stylusEraser = event.actionMasked == SAMSUNG_ACTION_PEN_DOWN || isStylusEraserButton(event, tool)
-                    val first = action == MotionEvent.ACTION_DOWN
+                    // A finger beside a resting palm acts as the first touch, so it can still scroll or write.
+                    val first = action == MotionEvent.ACTION_DOWN || event.pointerCount - 1 == palmPointers.size
                     downViewX = event.getX(index)
                     downViewY = event.getY(index)
                     val (paperX, paperY) = toPaper(downViewX, downViewY)

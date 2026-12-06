@@ -63,6 +63,7 @@ internal object HanziStrokeBank {
                     if (tab <= 0) continue
                     val char = line.substring(0, tab)
                     if (char in chars) out[char] = parseStrokes(line.substring(tab + 1))
+                    if (out.size == chars.size) break
                 }
             }
         }
@@ -198,11 +199,27 @@ internal object SongLyrics {
 
     fun isHan(c: Char): Boolean = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
 
-    /** Drops LRC timestamps, credit lines (`作词：…`, `Guitar:…`), and lines without any Han character. */
+    private val credit = Regex("""词|曲|编|制作|监制|出品|发行|企划|策划|统筹|录|混|母带|和声|吉他|贝斯|鼓|弦|键盘|乐队|演奏|原唱|演唱|版权|OP|SP""")
+    private val speaker = Regex("""^(男|女|合|男女|女男|合唱|齐)$""")
+
+    /**
+     * Drops LRC timestamps, credit lines (`作词：…`, `Guitar:…`), and lines without any Han character.
+     * Duet speaker labels (`男：…`) are stripped; other lines with a colon (`我说：…`) are lyrics.
+     */
     fun clean(text: String): List<String> =
         text.lineSequence()
             .map { timestamp.replace(it, "").replace(whitespace, " ").trim() }
-            .filter { line -> line.isNotEmpty() && ':' !in line && '：' !in line && line.any(::isHan) }
+            .mapNotNull { line ->
+                val colon = line.indexOfFirst { it == ':' || it == '：' }
+                if (colon < 0) return@mapNotNull line
+                val head = line.substring(0, colon).trim()
+                when {
+                    head.none(::isHan) || credit.containsMatchIn(head) -> null
+                    speaker.matches(head) -> line.substring(colon + 1).trim()
+                    else -> line
+                }
+            }
+            .filter { line -> line.isNotEmpty() && line.any(::isHan) }
             .toList()
 }
 
@@ -300,6 +317,7 @@ internal object SongPracticeDialog {
         val dialog = Dialog(context, android.R.style.Theme_Material_Light_NoActionBar)
         var practice: SongPracticeView? = null
         var closed = false
+        var infoDialog: Dialog? = null
 
         // Edge-to-edge (targetSdk 35+) lets the window run under the system bars; pad content clear of them.
         fun setContent(root: View) {
@@ -358,7 +376,6 @@ internal object SongPracticeDialog {
             decoded: List<StrokeInputBatch>,
         ) {
             val status = text(13f, palette.muted)
-            var infoDialog: Dialog? = null
             val showInfo = { char: String, reading: String?, charStrokes: HanziStrokes ->
                 val entry = info[char]
                 val word = HanziWord(
@@ -398,6 +415,11 @@ internal object SongPracticeDialog {
         }
 
         fun openSong(doc: SongDocument, saveNow: Boolean) {
+            setContent(LinearLayout(context).apply {
+                setBackgroundColor(palette.paper)
+                gravity = Gravity.CENTER
+                addView(text(15f, palette.muted).apply { setText(R.string.song_loading) })
+            })
             io.execute {
                 val chars = doc.lines.flatMap { line -> line.filter(SongLyrics::isHan).map(Char::toString) }.toSet()
                 val strokes = runCatching { HanziStrokeBank.load(context, chars) }.getOrDefault(emptyMap())
@@ -499,6 +521,7 @@ internal object SongPracticeDialog {
         if (initial == null) showSearch() else openSong(initial, saveNow = false)
         dialog.setOnDismissListener {
             closed = true
+            infoDialog?.dismiss()
             practice?.let { view ->
                 view.stopHint()
                 if (view.dirty) onSave(view.snapshot())

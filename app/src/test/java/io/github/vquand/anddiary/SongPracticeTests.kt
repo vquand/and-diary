@@ -21,6 +21,12 @@ class SongPracticeTests {
     }
 
     @Test
+    fun cleanKeepsDuetAndDialogueLines() {
+        val text = "作词：某人\n男：雪侵染万千\n女: 拂尘情\n我说：爱你\nVocal：A"
+        assertEquals(listOf("雪侵染万千", "拂尘情", "我说：爱你"), SongLyrics.clean(text))
+    }
+
+    @Test
     fun parseSearchFallsBackToSyncedLyricsAndDropsDuplicates() {
         val body = """
             [

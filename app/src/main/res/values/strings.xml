@@ -131,4 +131,5 @@
     <string name="sync_empty_token">Enter your SYNC_TOKEN Bearer token.</string>
     <string name="sync_failed_generic">Could not sync with Cloudflare.</string>
     <string name="sync_use_built_in">Use this build\'s Worker</string>
+    <string name="song_loading">Loading…</string>
 </resources>
