@@ -23,6 +23,7 @@ internal enum class ToolIconKind {
     HANZI,
     CONTOUR,
     WASHI_TAPE,
+    SONG,
     FINGER,
     UNDO,
     REDO,
@@ -419,6 +420,18 @@ internal class ToolIconView(
                 path.moveTo(sx(0.38f), sy(0.44f))
                 path.quadTo(sx(0.52f), sy(0.62f), sx(0.72f), sy(0.76f))
                 canvas.drawPath(path, strokePaint)
+            }
+
+            ToolIconKind.SONG -> {
+                // Beamed eighth notes
+                canvas.drawLine(sx(0.38f), sy(0.70f), sx(0.38f), sy(0.24f), strokePaint)
+                canvas.drawLine(sx(0.78f), sy(0.62f), sx(0.78f), sy(0.16f), strokePaint)
+                canvas.drawLine(sx(0.38f), sy(0.24f), sx(0.78f), sy(0.16f), strokePaint)
+                canvas.drawLine(sx(0.38f), sy(0.34f), sx(0.78f), sy(0.26f), strokePaint)
+                rect.set(sx(0.16f), sy(0.62f), sx(0.40f), sy(0.80f))
+                canvas.drawOval(rect, strokePaint)
+                rect.set(sx(0.56f), sy(0.54f), sx(0.80f), sy(0.72f))
+                canvas.drawOval(rect, strokePaint)
             }
 
             ToolIconKind.CONTOUR -> {

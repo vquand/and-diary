@@ -1,0 +1,1015 @@
+package io.github.vquand.anddiary
+
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.util.Base64
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.ink.brush.Brush
+import androidx.ink.brush.BrushFamily
+import androidx.ink.brush.InputToolType
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.storage.decode
+import androidx.ink.storage.encode
+import androidx.ink.strokes.MutableStrokeInputBatch
+import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInput
+import androidx.ink.strokes.StrokeInputBatch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+internal typealias HanziStrokes = List<List<Pair<Float, Float>>>
+
+/**
+ * Stroke medians for ~9.5k characters (Make Me a Hanzi). The repo keeps `assets/hanzi/strokes.txt.gz`;
+ * the Android asset packager inflates it and drops the `.gz`, so the APK holds `hanzi/strokes.txt`.
+ */
+internal object HanziStrokeBank {
+    fun load(context: Context, chars: Set<String>): Map<String, HanziStrokes> {
+        if (chars.isEmpty()) return emptyMap()
+        val out = HashMap<String, HanziStrokes>()
+        context.assets.open("hanzi/strokes.txt").use { raw ->
+            raw.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines) {
+                    val tab = line.indexOf('\t')
+                    if (tab <= 0) continue
+                    val char = line.substring(0, tab)
+                    if (char in chars) out[char] = parseStrokes(line.substring(tab + 1))
+                }
+            }
+        }
+        return out
+    }
+
+    fun parseStrokes(text: String): HanziStrokes =
+        text.split('|').map { stroke ->
+            stroke.split(' ').mapNotNull { pt ->
+                val comma = pt.indexOf(',')
+                if (comma <= 0) return@mapNotNull null
+                pt.substring(0, comma).toFloat() to pt.substring(comma + 1).toFloat()
+            }
+        }.filter { it.size >= 2 }
+}
+
+/**
+ * Word pinyin from CC-CEDICT plus lone-character readings (`assets/hanzi/pinyin.txt.gz`, built by
+ * tools/import_pinyin.py; packaged inflated as `hanzi/pinyin.txt`). Longest word wins, so a
+ * polyphone inside a known word (银行) reads in context; a lone character gets its common reading.
+ */
+internal object HanziPinyin {
+    const val MAX_WORD = 4
+
+    /** Loads only headwords made entirely of [chars], so a song pulls a few thousand of ~190k entries. */
+    fun load(context: Context, chars: Set<Char>): Map<String, List<String>> {
+        if (chars.isEmpty()) return emptyMap()
+        val out = HashMap<String, List<String>>()
+        context.assets.open("hanzi/pinyin.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
+            for (line in lines) {
+                val tab = line.indexOf('\t')
+                if (tab <= 0 || (0 until tab).any { line[it] !in chars }) continue
+                out[line.substring(0, tab)] = line.substring(tab + 1).split(' ')
+            }
+        }
+        return out
+    }
+
+    /** One syllable per character of [line], null where no reading is known (punctuation, Latin). */
+    fun annotate(line: String, dict: Map<String, List<String>>): List<String?> {
+        val out = arrayOfNulls<String>(line.length)
+        var i = 0
+        while (i < line.length) {
+            val n = (minOf(MAX_WORD, line.length - i) downTo 1).firstOrNull { n ->
+                dict[line.substring(i, i + n)]?.size == n
+            }
+            if (n == null) {
+                i++
+                continue
+            }
+            dict.getValue(line.substring(i, i + n)).forEachIndexed { k, syl -> out[i + k] = syl }
+            i += n
+        }
+        return out.toList()
+    }
+}
+
+/** Hán-Việt by pinyin (`*` = any) and an English gloss, from `assets/hanzi/info.txt.gz` (tools/import_hanzi_info.py). */
+internal class HanziInfo(val readings: Map<String, List<String>>, val meaning: String) {
+    /** Hán-Việt for the reading used in the lyric, else every known one. */
+    fun hanViet(pinyin: String?): String =
+        (readings[pinyin] ?: readings["*"] ?: readings.values.flatten().distinct()).joinToString(", ")
+
+    companion object {
+        fun load(context: Context, chars: Set<String>): Map<String, HanziInfo> {
+            if (chars.isEmpty()) return emptyMap()
+            val out = HashMap<String, HanziInfo>()
+            // Packaged inflated, like strokes.txt.
+            context.assets.open("hanzi/info.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines) {
+                    val parts = line.split('\t')
+                    if (parts.size < 3 || parts[0] !in chars) continue
+                    out[parts[0]] = parse(parts[1], parts[2])
+                }
+            }
+            return out
+        }
+
+        fun parse(packed: String, meaning: String): HanziInfo = HanziInfo(
+            packed.split(';').filter { '=' in it }.associate { entry ->
+                entry.substringBefore('=') to entry.substringAfter('=').split(',')
+            },
+            meaning,
+        )
+    }
+}
+
+internal data class LyricsHit(val id: Long, val title: String, val artist: String, val lines: List<String>)
+
+/**
+ * LRCLIB (https://lrclib.net) is a free, open lyrics API with no key. Only the typed query
+ * leaves the device; nothing about the diary is sent.
+ */
+internal object LrclibClient {
+    private const val ENDPOINT = "https://lrclib.net/api/search?q="
+
+    fun search(query: String): List<LyricsHit> {
+        val url = URL(ENDPOINT + URLEncoder.encode(query.trim(), "UTF-8"))
+        val conn = url.openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 15_000
+            conn.setRequestProperty("User-Agent", "and-diary/${BuildConfig.VERSION_NAME}")
+            conn.setRequestProperty("Accept", "application/json")
+            if (conn.responseCode != 200) throw IOException("LRCLIB HTTP ${conn.responseCode}")
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return parseSearch(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun parseSearch(body: String): List<LyricsHit> {
+        val arr = JSONArray(body)
+        val hits = ArrayList<LyricsHit>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val text = obj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
+                ?: obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
+                ?: continue
+            val lines = SongLyrics.clean(text)
+            if (lines.isEmpty()) continue
+            hits.add(LyricsHit(obj.optLong("id"), obj.optString("trackName"), obj.optString("artistName"), lines))
+        }
+        // The same song is often uploaded several times; keep one per title + artist + text.
+        return hits.distinctBy { Triple(it.title, it.artist, it.lines) }
+    }
+}
+
+internal object SongLyrics {
+    private val timestamp = Regex("""\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?]""")
+    private val whitespace = Regex("""\s+""")
+
+    fun isHan(c: Char): Boolean = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
+
+    /** Drops LRC timestamps, credit lines (`作词：…`, `Guitar:…`), and lines without any Han character. */
+    fun clean(text: String): List<String> =
+        text.lineSequence()
+            .map { timestamp.replace(it, "").replace(whitespace, " ").trim() }
+            .filter { line -> line.isNotEmpty() && ':' !in line && '：' !in line && line.any(::isHan) }
+            .toList()
+}
+
+/** One accepted lane stroke, in the 0–100 box of the character at [line]/[col]. */
+internal class SongInk(val line: Int, val col: Int, val color: Int, val score: Int, val inputs: StrokeInputBatch)
+
+/** A song practice: stored as `files/media/<date>/<uuid>.song.json`, one new file per save (like contours). */
+internal class SongDocument(
+    val title: String,
+    val artist: String,
+    val source: String,
+    val lines: List<String>,
+    val ink: MutableList<SongInk> = mutableListOf(),
+) {
+    val label: String get() = if (artist.isBlank()) title else "$title · $artist"
+
+    /** Independent copy for a background save while the practice view keeps adding ink. */
+    fun copy(): SongDocument = SongDocument(title, artist, source, lines, ink.toMutableList())
+
+    fun averageScore(): Int = if (ink.isEmpty()) 0 else ink.map { it.score }.average().roundToInt().coerceIn(1, 100)
+
+    fun toJson(): String = JSONObject().apply {
+        put("v", 1)
+        put("title", title)
+        put("artist", artist)
+        put("source", source)
+        put("lines", JSONArray(lines))
+        put("ink", JSONArray().apply {
+            for (s in ink) {
+                put(JSONObject().apply {
+                    put("l", s.line)
+                    put("c", s.col)
+                    put("k", s.color)
+                    put("s", s.score)
+                    put("b", Base64.encodeToString(s.inputs.encode(), Base64.NO_WRAP))
+                })
+            }
+        })
+    }.toString()
+
+    companion object {
+        fun fromJson(json: String): SongDocument {
+            val obj = JSONObject(json)
+            if (obj.optInt("v") != 1) throw IOException("Unsupported song format")
+            val linesArr = obj.getJSONArray("lines")
+            val inkArr = obj.optJSONArray("ink") ?: JSONArray()
+            val ink = MutableList(inkArr.length()) { i ->
+                val s = inkArr.getJSONObject(i)
+                SongInk(
+                    line = s.getInt("l"),
+                    col = s.getInt("c"),
+                    color = s.getInt("k"),
+                    score = s.getInt("s"),
+                    inputs = StrokeInputBatch.decode(Base64.decode(s.getString("b"), Base64.NO_WRAP)),
+                )
+            }
+            return SongDocument(
+                title = obj.getString("title"),
+                artist = obj.optString("artist"),
+                source = obj.optString("source"),
+                lines = List(linesArr.length()) { linesArr.getString(it) },
+                ink = ink,
+            )
+        }
+    }
+}
+
+internal object SongPracticeDialog {
+    private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "DiarySongIO").apply { isDaemon = true } }
+    private val main = Handler(Looper.getMainLooper())
+
+    /**
+     * Opens the song search (when [initial] is null) or the practice sheet. [onSave] gets a fresh
+     * snapshot after each finished lyric line, on picking a song, and on close when something changed.
+     */
+    fun show(
+        context: Context,
+        initial: SongDocument?,
+        brushFamily: BrushFamily,
+        brushColor: Int,
+        onSave: (SongDocument) -> Unit,
+        onDismiss: () -> Unit,
+    ): Dialog {
+        val density = context.resources.displayMetrics.density
+        val dp = { v: Int -> (v * density).roundToInt() }
+        val palette = DiaryPalette.LIGHT
+        val dialog = Dialog(context, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen)
+        var practice: SongPracticeView? = null
+        var closed = false
+
+        fun text(size: Float, color: Int, bold: Boolean = false) = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+            setTextColor(color)
+            paint.isFakeBoldText = bold
+        }
+
+        fun button(labelRes: Int) = text(14f, palette.accent, bold = true).apply {
+            setText(labelRes)
+            gravity = Gravity.CENTER
+            isClickable = true
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                setColor(palette.paperSoft)
+                setStroke(dp(1), palette.rule)
+                cornerRadius = 8f * density
+            }
+        }
+
+        fun header(title: String, sub: TextView?, extra: View?): LinearLayout = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(12), dp(12), dp(12))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(text(20f, palette.text, bold = true).apply { this.text = title; maxLines = 1 })
+                sub?.let { addView(it) }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            extra?.let { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }) }
+            addView(text(24f, palette.muted).apply {
+                setText(R.string.close_symbol)
+                isClickable = true
+                setPadding(dp(12), dp(4), dp(8), dp(4))
+                contentDescription = context.getString(R.string.song_close)
+                setOnClickListener { dialog.dismiss() }
+            })
+        }
+
+        fun showPractice(
+            doc: SongDocument,
+            strokes: Map<String, HanziStrokes>,
+            pinyin: List<List<String?>>,
+            info: Map<String, HanziInfo>,
+            outlines: Map<String, List<android.graphics.Path>>,
+        ) {
+            val status = text(13f, palette.muted)
+            var infoDialog: Dialog? = null
+            val showInfo = { char: String, reading: String?, charStrokes: HanziStrokes ->
+                val entry = info[char]
+                val word = HanziWord(
+                    char = char,
+                    pinyin = reading ?: entry?.readings?.keys?.firstOrNull { it != "*" }.orEmpty(),
+                    hanViet = entry?.hanViet(reading)?.ifEmpty { null } ?: "—",
+                    meaning = entry?.meaning?.ifEmpty { null } ?: "—",
+                    strokes = charStrokes,
+                )
+                infoDialog?.dismiss()
+                infoDialog = HanziPracticeDialog.show(
+                    context,
+                    word,
+                    onCompleted = {},
+                    onDismiss = {},
+                    practice = false,
+                    outlines = outlines[char],
+                )
+            }
+            val view = SongPracticeView(context, doc, strokes, pinyin, outlines, brushFamily, brushColor, palette, status::setText, showInfo) {
+                onSave(it)
+            }
+            practice = view
+            val scroll = ScrollView(context).apply {
+                isFillViewport = true
+                addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            view.scrollTo = { y -> scroll.smoothScrollTo(0, (y - scroll.height / 3).coerceAtLeast(0)) }
+            dialog.setContentView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(palette.paper)
+                addView(header(doc.label, status, null))
+                addView(View(context).apply { setBackgroundColor(palette.rule) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+                addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            })
+            scroll.post { view.scrollToCurrent() }
+        }
+
+        fun openSong(doc: SongDocument, saveNow: Boolean) {
+            io.execute {
+                val chars = doc.lines.flatMap { line -> line.filter(SongLyrics::isHan).map(Char::toString) }.toSet()
+                val strokes = runCatching { HanziStrokeBank.load(context, chars) }.getOrDefault(emptyMap())
+                val dict = runCatching { HanziPinyin.load(context, chars.mapTo(HashSet()) { it[0] }) }.getOrDefault(emptyMap())
+                val pinyin = doc.lines.map { HanziPinyin.annotate(it, dict) }
+                val info = runCatching { HanziInfo.load(context, chars) }.getOrDefault(emptyMap())
+                val outlines = runCatching { HanziOutlines.load(context, chars) }.getOrDefault(emptyMap())
+                main.post {
+                    if (closed) return@post
+                    if (saveNow) onSave(doc.copy())
+                    showPractice(doc, strokes, pinyin, info, outlines)
+                }
+            }
+        }
+
+        fun showSearch() {
+            val input = EditText(context).apply {
+                setHint(R.string.song_search_hint)
+                setSingleLine()
+                inputType = InputType.TYPE_CLASS_TEXT
+                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                setTextColor(palette.text)
+            }
+            val status = text(13f, palette.muted).apply { setText(R.string.song_search_note) }
+            val results = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            var seq = 0
+            fun runSearch() {
+                val query = input.text.toString().trim()
+                if (query.isEmpty()) return
+                val mine = ++seq
+                status.setText(R.string.song_searching)
+                results.removeAllViews()
+                io.execute {
+                    val outcome = runCatching { LrclibClient.search(query) }
+                    main.post {
+                        if (closed || mine != seq) return@post
+                        val hits = outcome.getOrNull()
+                        when {
+                            hits == null -> status.setText(R.string.song_search_failed)
+                            hits.isEmpty() -> status.setText(R.string.song_no_results)
+                            else -> status.text = context.getString(R.string.song_results, hits.size)
+                        }
+                        for (hit in hits.orEmpty()) {
+                            results.addView(LinearLayout(context).apply {
+                                orientation = LinearLayout.VERTICAL
+                                isClickable = true
+                                setPadding(dp(16), dp(12), dp(16), dp(12))
+                                background = GradientDrawable().apply {
+                                    setColor(palette.paperSoft)
+                                    setStroke(dp(1), palette.rule)
+                                    cornerRadius = 8f * density
+                                }
+                                addView(text(17f, palette.text, bold = true).apply { text = "${hit.title} · ${hit.artist}" })
+                                addView(text(14f, palette.muted).apply {
+                                    text = hit.lines.take(2).joinToString("  /  ")
+                                    maxLines = 1
+                                })
+                                setOnClickListener {
+                                    openSong(SongDocument(hit.title, hit.artist, "lrclib:${hit.id}", hit.lines), saveNow = true)
+                                }
+                            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                                bottomMargin = dp(8)
+                            })
+                        }
+                    }
+                }
+            }
+            input.setOnEditorActionListener { _, actionId, event ->
+                val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+                if (actionId == EditorInfo.IME_ACTION_SEARCH || enter) { runSearch(); true } else false
+            }
+            val go = button(R.string.song_search).apply { setOnClickListener { runSearch() } }
+            dialog.setContentView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(palette.paper)
+                addView(header(context.getString(R.string.song_title), null, null))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(20), 0, dp(20), dp(8))
+                    addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(go, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+                })
+                addView(status.apply { setPadding(dp(20), 0, dp(20), dp(8)) })
+                addView(ScrollView(context).apply {
+                    addView(results.apply { setPadding(dp(20), 0, dp(20), dp(20)) })
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            })
+        }
+
+        if (initial == null) showSearch() else openSong(initial, saveNow = false)
+        dialog.setOnDismissListener {
+            closed = true
+            practice?.let { view ->
+                view.stopHint()
+                if (view.dirty) onSave(view.snapshot())
+            }
+            onDismiss()
+        }
+        dialog.show()
+        return dialog
+    }
+}
+
+/**
+ * One row pair per wrapped lyric line: the target text, then a 64dp writing lane (2 diary rules)
+ * where each Han character has a square cell with its silhouette. Strokes must match the next
+ * expected stroke in order; a wrong stroke is dropped and the expected one flashes as a hint.
+ */
+@SuppressLint("ViewConstructor")
+internal class SongPracticeView(
+    context: Context,
+    private val doc: SongDocument,
+    private val strokeData: Map<String, HanziStrokes>,
+    private val pinyin: List<List<String?>>,
+    private val outlineData: Map<String, List<Path>>,
+    private val brushFamily: BrushFamily,
+    private val brushColor: Int,
+    private val palette: DiaryPalette,
+    private val onStatus: (String) -> Unit,
+    private val onInfo: (String, String?, HanziStrokes) -> Unit,
+    private val onLineDone: (SongDocument) -> Unit,
+) : View(context) {
+    private class Cell(val line: Int, val col: Int, val char: String, val strokes: HanziStrokes?, val pinyin: String?, val x: Float, val row: Int) {
+        /** Filled stroke shapes, when they pair one-to-one with [strokes]. */
+        var outlines: List<Path>? = null
+    }
+
+    private val density = resources.displayMetrics.density
+    private val pinyinH = 14f * density
+    private val ruleH = 32f * density
+    private val headH = pinyinH + ruleH
+    private val laneH = 64f * density
+    private val cellW = laneH
+    // Leaves room above each row's pinyin for the selected character's button group.
+    private val rowGap = 26f * density
+    private val rowH = headH + laneH + rowGap
+    private val padX = 24f * density
+    private val padTop = 28f * density
+
+    private var cells: List<Cell> = emptyList()
+    private var rows = 0
+    private val renderer = CanvasStrokeRenderer.create()
+    private val identity = android.graphics.Matrix()
+    private val finished = HashMap<Long, MutableList<Stroke>>()
+    // Brush size and epsilon are in the cell's 0–100 box; 9 units ≈ 5.8dp on a 64dp cell.
+    private val brush = Brush.createWithColorIntArgb(brushFamily, brushColor, 9f, 0.1f)
+
+    var dirty = false
+        private set
+    var scrollTo: (Int) -> Unit = {}
+
+    private var currentIndex = -1
+    /** A finished character the user tapped to write again; it is current until rewritten. */
+    private var redoKey: Long? = null
+    private val palmGuard = PalmGuard(resources.displayMetrics.density)
+    private var penId = -1
+    private var penDownX = 0f
+    private var penDownY = 0f
+    private var live: MutableStrokeInputBatch? = null
+    private var liveStroke: Stroke? = null
+    private val livePoints = ArrayList<Pair<Float, Float>>()
+    private var liveCell: Cell? = null
+    private var downTime = 0L
+    private val scratch = StrokeInput()
+
+    private var hintAnimator: ValueAnimator? = null
+    private var hintProgress = -1f
+    private var hintKey: Long? = null
+    private var hintFrom = 0
+    private var hintCount = 0
+    /** Character tapped with the pen; null means the current character is selected. */
+    private var selectedKey: Long? = null
+    private var fingerButton: Int = NO_BUTTON
+
+    private val targetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.text
+        textSize = 22f * density
+        textAlign = Paint.Align.CENTER
+    }
+    private val doneTargetPaint = Paint(targetPaint).apply { color = palette.muted }
+    private val pinyinPaint = Paint(targetPaint).apply {
+        color = palette.accent
+        textSize = 11f * density
+    }
+    private val rulePaint = Paint().apply { color = palette.rule; strokeWidth = 1f * density }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.rule
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+        pathEffect = DashPathEffect(floatArrayOf(4f * density, 4f * density), 0f)
+    }
+    private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.rule
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+    }
+    private val currentCellPaint = Paint(cellPaint).apply { color = palette.accent; strokeWidth = 2f * density }
+    private val silhouettePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x59000000 or (palette.muted and 0x00ffffff)
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 6f * density
+    }
+    private val hintPaint = Paint(silhouettePaint).apply { color = palette.accent; strokeWidth = 5f * density }
+    // Box-unit paints, drawn inside the cell's 0–100 transform.
+    private val silhouetteFill = HanziGlyph.fillPaint(0x40000000 or (palette.muted and 0x00ffffff))
+    private val hintFill = HanziGlyph.fillPaint(palette.accent)
+    private val hintGrow = HanziGlyph.growPaint(palette.accent)
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accent }
+    private val buttonFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accent }
+    private val buttonIcon = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.paper
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 2f * density
+        textAlign = Paint.Align.CENTER
+        textSize = 13f * density
+        isFakeBoldText = true
+    }
+    private val buttonR = 11f * density
+    private val iconPath = Path()
+    private val path = Path()
+    private val rect = RectF()
+
+    init {
+        for (s in doc.ink) {
+            finished.getOrPut(key(s.line, s.col)) { mutableListOf() }.add(Stroke(brushFor(s.color), s.inputs))
+        }
+    }
+
+    private fun key(line: Int, col: Int): Long = (line.toLong() shl 20) or col.toLong()
+    private fun brushFor(color: Int) = if (color == brushColor) brush else Brush.createWithColorIntArgb(brushFamily, color, 9f, 0.1f)
+    private fun doneCount(cell: Cell): Int = finished[key(cell.line, cell.col)]?.size ?: 0
+    private fun laneTop(cell: Cell): Float = padTop + cell.row * rowH + headH
+    private fun isPracticable(cell: Cell) = cell.strokes != null && cell.strokes.isNotEmpty()
+
+    fun snapshot(): SongDocument = doc.copy()
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        layoutCells(width)
+        setMeasuredDimension(width, (padTop * 2 + rows * rowH).roundToInt())
+    }
+
+    private fun layoutCells(width: Int) {
+        val perRow = floor((width - padX * 2) / cellW).toInt().coerceAtLeast(4)
+        val out = ArrayList<Cell>()
+        var row = 0
+        doc.lines.forEachIndexed { li, line ->
+            var x = padX
+            var used = 0
+            line.forEachIndexed { ci, c ->
+                if (c == ' ') {
+                    if (used > 0) x += cellW / 2f
+                    return@forEachIndexed
+                }
+                if (used >= perRow || x + cellW > width - padX + 1f) {
+                    row++
+                    x = padX
+                    used = 0
+                }
+                val ch = c.toString()
+                val cell = Cell(li, ci, ch, if (SongLyrics.isHan(c)) strokeData[ch] else null, pinyin.getOrNull(li)?.getOrNull(ci), x, row)
+                cell.outlines = outlineData[ch]?.takeIf { it.size == cell.strokes?.size }
+                out.add(cell)
+                x += cellW
+                used++
+            }
+            row++
+        }
+        cells = out
+        rows = row
+        updateCurrent()
+    }
+
+    private fun updateCurrent() {
+        val before = currentIndex
+        redoKey?.let { k ->
+            val redo = cells.firstOrNull { key(it.line, it.col) == k }
+            if (redo == null || doneCount(redo) >= redo.strokes!!.size) redoKey = null
+        }
+        currentIndex = redoKey?.let { k -> cells.indexOfFirst { key(it.line, it.col) == k } }
+            ?: cells.indexOfFirst { isPracticable(it) && doneCount(it) < it.strokes!!.size }
+        val total = cells.count(::isPracticable)
+        val done = cells.count { isPracticable(it) && doneCount(it) >= it.strokes!!.size }
+        val cell = cells.getOrNull(currentIndex)
+        onStatus(
+            if (cell == null) {
+                context.getString(R.string.song_status_done, total, doc.averageScore())
+            } else {
+                context.getString(R.string.song_status, done, total, doneCount(cell) + 1, cell.strokes!!.size)
+            },
+        )
+        if (currentIndex != before) selectedKey = null
+        if (before >= 0 && currentIndex != before) {
+            val prev = cells[before]
+            if (cell == null || cell.line != prev.line) {
+                onLineDone(snapshot())
+                dirty = false
+            }
+            if (cell != null && cell.row != prev.row) scrollToCurrent()
+        }
+    }
+
+    fun scrollToCurrent() {
+        cells.getOrNull(currentIndex)?.let { scrollTo(laneTop(it).roundToInt()) }
+    }
+
+    fun stopHint() {
+        hintAnimator?.cancel()
+        hintAnimator = null
+        hintProgress = -1f
+        hintKey = null
+    }
+
+    /** Next stroke of the current character, or the whole stroke order of a finished one. */
+    private fun playHint(cell: Cell? = selectedCell()) {
+        cell ?: return
+        val strokes = cell.strokes ?: return
+        val done = doneCount(cell)
+        stopHint()
+        hintKey = key(cell.line, cell.col)
+        val nextStroke = done < strokes.size && cell === cells.getOrNull(currentIndex)
+        hintFrom = if (nextStroke) done else 0
+        hintCount = if (nextStroke) 1 else strokes.size
+        hintAnimator = ValueAnimator.ofFloat(0f, hintCount.toFloat()).apply {
+            duration = 750L * hintCount
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { hintProgress = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    private fun selectedCell(): Cell? =
+        selectedKey?.let { k -> cells.firstOrNull { key(it.line, it.col) == k } } ?: cells.getOrNull(currentIndex)
+
+    /** Buttons float in a row above the selected character's pinyin: hint | info | rewrite. */
+    private fun buttonCenter(cell: Cell, button: Int): Pair<Float, Float> {
+        val step = buttonR * 2f + 5f * density
+        return cell.x + cellW / 2f + (button - INFO_BUTTON) * step to padTop + cell.row * rowH - buttonR - 2f * density
+    }
+
+    /** Re-practice shows on any selected character except a current one with no ink yet. */
+    private fun showsRedo(cell: Cell) = cell !== cells.getOrNull(currentIndex) || doneCount(cell) > 0
+
+    private fun buttonAt(x: Float, y: Float): Int {
+        val cell = selectedCell() ?: return NO_BUTTON
+        val reach = buttonR + 6f * density
+        // Reach is capped at half the spacing so neighbouring buttons never overlap.
+        val capped = minOf(reach, buttonR + 2.5f * density)
+        for (button in HINT_BUTTON..REDO_BUTTON) {
+            if (button == REDO_BUTTON && !showsRedo(cell)) continue
+            val (bx, by) = buttonCenter(cell, button)
+            if (hypot(x - bx, y - by) <= capped) return button
+        }
+        return NO_BUTTON
+    }
+
+    private fun pressButton(button: Int) {
+        val cell = selectedCell() ?: return
+        when (button) {
+            HINT_BUTTON -> playHint(cell)
+            INFO_BUTTON -> cell.strokes?.let { onInfo(cell.char, cell.pinyin, it) }
+            REDO_BUTTON -> startRedo(cell)
+        }
+        invalidate()
+    }
+
+    private fun drawButtons(canvas: Canvas, cell: Cell) {
+        for (button in HINT_BUTTON..REDO_BUTTON) {
+            if (button == REDO_BUTTON && !showsRedo(cell)) continue
+            val (bx, by) = buttonCenter(cell, button)
+            canvas.drawCircle(bx, by, buttonR, buttonFill)
+            if (button != REDO_BUTTON) {
+                buttonIcon.style = Paint.Style.FILL
+                val glyph = if (button == HINT_BUTTON) "?" else "i"
+                canvas.drawText(glyph, bx, by - (buttonIcon.descent() + buttonIcon.ascent()) / 2f, buttonIcon)
+                buttonIcon.style = Paint.Style.STROKE
+                continue
+            }
+            // Rewind arrow: a counter-clockwise arc with its head at the top left.
+            val r = buttonR * 0.5f
+            rect.set(bx - r, by - r, bx + r, by + r)
+            canvas.drawArc(rect, -60f, 270f, false, buttonIcon)
+            val headX = bx + r * kotlin.math.cos(Math.toRadians(210.0)).toFloat()
+            val headY = by + r * kotlin.math.sin(Math.toRadians(210.0)).toFloat()
+            iconPath.reset()
+            iconPath.moveTo(headX - 3.5f * density, headY - 0.5f * density)
+            iconPath.lineTo(headX, headY)
+            iconPath.lineTo(headX + 0.5f * density, headY - 3.5f * density)
+            canvas.drawPath(iconPath, buttonIcon)
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        canvas.drawColor(DiaryPalette.LIGHT.paper)
+        for (r in 0 until rows) {
+            val top = padTop + r * rowH
+            canvas.drawLine(padX, top + headH, width - padX, top + headH, rulePaint)
+            canvas.drawLine(padX, top + headH + laneH, width - padX, top + headH + laneH, rulePaint)
+        }
+        val selected = selectedCell()
+        for (cell in cells) {
+            val rowTop = padTop + cell.row * rowH
+            val cx = cell.x + cellW / 2f
+            val baseline = rowTop + pinyinH + ruleH / 2f - (targetPaint.descent() + targetPaint.ascent()) / 2f
+            val done = isPracticable(cell) && doneCount(cell) >= cell.strokes!!.size
+            // Furigana-style reading above each character.
+            cell.pinyin?.let { canvas.drawText(it, cx, rowTop + pinyinH - 2f * density, pinyinPaint) }
+            canvas.drawText(cell.char, cx, baseline, if (done) doneTargetPaint else targetPaint)
+            val strokes = cell.strokes ?: continue
+            if (strokes.isEmpty()) continue
+            val top = laneTop(cell)
+            rect.set(cell.x + 2f * density, top + 2f * density, cell.x + cellW - 2f * density, top + laneH - 2f * density)
+            canvas.drawLine(rect.centerX(), rect.top, rect.centerX(), rect.bottom, gridPaint)
+            canvas.drawLine(rect.left, rect.centerY(), rect.right, rect.centerY(), gridPaint)
+            canvas.drawRect(rect, if (cell === selected) currentCellPaint else cellPaint)
+            val count = doneCount(cell)
+            val outlines = cell.outlines
+            if (count < strokes.size && outlines == null) {
+                for (s in strokes) drawNormalized(canvas, cell, s, 1f, silhouettePaint)
+            }
+            val inkKey = key(cell.line, cell.col)
+            val ink = finished[inkKey]
+            val hinting = hintKey == inkKey && hintProgress >= 0f
+            val save = canvas.save()
+            canvas.translate(cell.x, top)
+            canvas.scale(cellW / 100f, laneH / 100f)
+            if (count < strokes.size && outlines != null) {
+                for (o in outlines) canvas.drawPath(o, silhouetteFill)
+            }
+            ink?.forEach { renderer.draw(canvas, it, identity) }
+            if (liveCell === cell) liveStroke?.let { renderer.draw(canvas, it, identity) }
+            // Hint draws over the ink so a finished character can replay its stroke order.
+            if (hinting && outlines != null) {
+                val shown = hintProgress.toInt().coerceAtMost(hintCount - 1)
+                for (k in 0..shown) {
+                    val i = hintFrom + k
+                    val outline = outlines.getOrNull(i) ?: break
+                    if (k < shown) canvas.drawPath(outline, hintFill)
+                    else HanziGlyph.drawGrowing(canvas, outline, strokes[i], (hintProgress - shown).coerceIn(0.05f, 1f), hintGrow)
+                }
+            }
+            canvas.restoreToCount(save)
+            if (hinting) {
+                val shown = hintProgress.toInt().coerceAtMost(hintCount - 1)
+                for (k in 0..shown) {
+                    val stroke = strokes.getOrNull(hintFrom + k) ?: break
+                    if (outlines == null) {
+                        drawNormalized(canvas, cell, stroke, if (k < shown) 1f else (hintProgress - shown).coerceIn(0.05f, 1f), hintPaint)
+                    }
+                    if (k == shown) {
+                        val (sx, sy) = toView(cell, stroke.first())
+                        canvas.drawCircle(sx, sy, 3f * density, dotPaint)
+                    }
+                }
+            }
+        }
+        selected?.let { drawButtons(canvas, it) }
+    }
+
+    private fun toView(cell: Cell, p: Pair<Float, Float>): Pair<Float, Float> =
+        cell.x + p.first / 100f * cellW to laneTop(cell) + p.second / 100f * laneH
+
+    private fun drawNormalized(canvas: Canvas, cell: Cell, points: List<Pair<Float, Float>>, fraction: Float, paint: Paint) {
+        val pts = if (fraction >= 1f) points else points.take((points.size * fraction).toInt().coerceAtLeast(2))
+        path.reset()
+        pts.forEachIndexed { i, p ->
+            val (x, y) = toView(cell, p)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        canvas.drawPath(path, paint)
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        palmGuard.track(event)
+        return super.dispatchHoverEvent(event)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        palmGuard.track(event)
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val tool = event.getToolType(index)
+                if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_MOUSE) {
+                    if (penId == -1) startPen(event, index)
+                } else if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    // Fingers scroll the sheet; a resting palm is held here so the sheet stays still.
+                    val palm = palmGuard.isPalm(event, index)
+                    fingerButton = if (palm) NO_BUTTON else buttonAt(event.x, event.y)
+                    if (!palm && fingerButton == NO_BUTTON) return false
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    penDownX = event.x
+                    penDownY = event.y
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val pen = event.findPointerIndex(penId)
+                if (pen >= 0) addSamples(event, pen)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (penId != -1 && event.getPointerId(index) == penId) {
+                    addSamples(event, index)
+                    finishStroke(event.getX(index), event.getY(index), event.eventTime)
+                    penId = -1
+                } else if (event.actionMasked == MotionEvent.ACTION_UP && fingerButton != NO_BUTTON) {
+                    if (hypot(event.x - penDownX, event.y - penDownY) < TAP_SLOP_DP * density) pressButton(fingerButton)
+                    fingerButton = NO_BUTTON
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                clearLive()
+                penId = -1
+                fingerButton = NO_BUTTON
+            }
+        }
+        invalidate()
+        return true
+    }
+
+    private fun startPen(event: MotionEvent, index: Int) {
+        parent?.requestDisallowInterceptTouchEvent(true)
+        stopHint()
+        penId = event.getPointerId(index)
+        penDownX = event.getX(index)
+        penDownY = event.getY(index)
+        downTime = event.eventTime
+        livePoints.clear()
+        val cell = cells.getOrNull(currentIndex) ?: return
+        liveCell = cell
+        live = MutableStrokeInputBatch()
+        addSamples(event, index)
+    }
+
+    private fun addSamples(event: MotionEvent, pointer: Int) {
+        val cell = liveCell ?: return
+        val batch = live ?: return
+        for (h in 0..event.historySize) {
+            val past = h < event.historySize
+            val x = if (past) event.getHistoricalX(pointer, h) else event.getX(pointer)
+            val y = if (past) event.getHistoricalY(pointer, h) else event.getY(pointer)
+            val t = (if (past) event.getHistoricalEventTime(h) else event.eventTime) - downTime
+            val p = if (past) event.getHistoricalPressure(pointer, h) else event.getPressure(pointer)
+            val nx = (x - cell.x) / cellW * 100f
+            val ny = (y - laneTop(cell)) / laneH * 100f
+            val last = livePoints.lastOrNull()
+            if (last != null && LassoGeometry.isDuplicateStrokeSample(last.first, last.second, lastElapsed, nx, ny, t)) continue
+            scratch.update(nx, ny, t, InputToolType.STYLUS, StrokeInput.NO_STROKE_UNIT_LENGTH, p.coerceIn(0f, 1f), StrokeInput.NO_TILT, StrokeInput.NO_ORIENTATION)
+            runCatching { batch.add(scratch) }.onSuccess {
+                livePoints.add(nx to ny)
+                lastElapsed = t
+            }
+        }
+        liveStroke = if (batch.isEmpty()) null else Stroke(brush, batch.toImmutable())
+    }
+
+    private var lastElapsed = 0L
+
+    /** A practicable character under ([x], [y]), on its lane cell or its model character above. */
+    private fun cellAt(x: Float, y: Float): Cell? = cells.firstOrNull { cell ->
+        isPracticable(cell) &&
+            x >= cell.x && x <= cell.x + cellW &&
+            y >= padTop + cell.row * rowH && y <= laneTop(cell) + laneH
+    }
+
+    private fun finishStroke(upX: Float, upY: Float, upTime: Long) {
+        val cell = liveCell
+        val batch = live
+        val points = livePoints.toList()
+        clearLive()
+        // A pen tap presses a corner button, or selects another character to show its buttons.
+        val tap = upTime - downTime < TAP_MS && hypot(upX - penDownX, upY - penDownY) < TAP_SLOP_DP * density
+        if (tap) {
+            val button = buttonAt(penDownX, penDownY)
+            if (button != NO_BUTTON) {
+                pressButton(button)
+                return
+            }
+            cellAt(penDownX, penDownY)?.takeIf { it !== cell }?.let {
+                stopHint()
+                selectedKey = key(it.line, it.col)
+                return
+            }
+        }
+        if (cell == null || batch == null || batch.isEmpty()) return
+        val strokes = cell.strokes ?: return
+        val index = doneCount(cell)
+        if (index >= strokes.size) return
+        val score = HanziStrokeMatcher.matchScore(points, strokes[index])
+        // Writing in the current character takes the selection back to it.
+        selectedKey = null
+        if (score == null) {
+            playHint(cell)
+            return
+        }
+        val inputs = batch.toImmutable()
+        doc.ink.add(SongInk(cell.line, cell.col, brushColor, score, inputs))
+        finished.getOrPut(key(cell.line, cell.col)) { mutableListOf() }.add(Stroke(brush, inputs))
+        dirty = true
+        updateCurrent()
+    }
+
+    private fun startRedo(cell: Cell) {
+        doc.ink.removeAll { it.line == cell.line && it.col == cell.col }
+        finished.remove(key(cell.line, cell.col))
+        redoKey = key(cell.line, cell.col)
+        selectedKey = null
+        stopHint()
+        dirty = true
+        updateCurrent()
+    }
+
+    private companion object {
+        const val TAP_MS = 350L
+        const val TAP_SLOP_DP = 10f
+        const val NO_BUTTON = 0
+        const val HINT_BUTTON = 1
+        const val INFO_BUTTON = 2
+        const val REDO_BUTTON = 3
+    }
+
+    private fun clearLive() {
+        live = null
+        liveStroke = null
+        liveCell = null
+        livePoints.clear()
+        lastElapsed = 0L
+    }
+}

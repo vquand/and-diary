@@ -423,14 +423,58 @@ class DiaryCoreTests {
         assertEquals(30f to -40f, keep(2f, 45f, 800f, 30f, -40f))
         // 0°, 2×, offset 0: the sheet top is at screen y -800 + panY; pushed to 1590 it comes back to 1600 - 64.
         assertEquals(2336f, keep(2f, 0f, 0f, 0f, 2390f).second, 0.01f)
-        // 45°, pushed far up-left: the sheet's nearest point returns to the inset screen rect.
-        for ((scale, deg) in listOf(0.5f to 45f, 2f to 45f, 4f to -135f, 1.5f to 90f)) {
-            val (px, py) = keep(scale, deg, 0f, -50_000f, -50_000f)
-            val (qx, qy) = keep(scale, deg, 0f, px, py)
+        // Screen position of the sheet point nearest the screen center, under the page mapping in keepPageOnScreenPan.
+        fun nearestOnScreen(
+            viewW: Float, viewH: Float, sheetW: Float, sheetH: Float,
+            scale: Float, deg: Float, offset: Float, panX: Float, panY: Float,
+        ): Pair<Double, Double> {
+            val r = Math.toRadians(deg.toDouble())
+            val (c, sn) = Math.cos(r) to Math.sin(r)
+            val cx = viewW / 2.0
+            val cy = viewH / 2.0
+            val dx = (cx + (-c * panX - sn * panY) / scale).coerceIn(0.0, sheetW.toDouble()) - cx
+            val dy = (cy + offset + (sn * panX - c * panY) / scale).coerceIn(0.0, sheetH.toDouble()) - offset - cy
+            return (cx + scale * (c * dx - sn * dy) + panX) to (cy + scale * (sn * dx + c * dy) + panY)
+        }
+        data class KeepCase(
+            val viewW: Float, val viewH: Float, val sheetW: Float, val sheetH: Float,
+            val scale: Float, val deg: Float, val offset: Float, val panX: Float, val panY: Float, val keep: Float,
+        )
+        val keepCases = mutableListOf(
+            // Wide, short view that needed ~35 rounds.
+            KeepCase(2400f, 400f, 2400f, 800f, 1f, 80f, 0f, 1500f, -2500f, 128f),
+            // View under 2·keep on both axes: must not throw, and settles on the center.
+            KeepCase(100f, 200f, 100f, 400f, 2f, 30f, 50f, 900f, -900f, 128f),
+        )
+        for ((scale, deg) in listOf(0.5f to 45f, 2f to 45f, 4f to -135f, 1.5f to 90f, 1f to 10f, 3f to 80f)) {
+            for (offset in listOf(0f, 900f)) {
+                for ((panX, panY) in listOf(-50_000f to -50_000f, 40_000f to 0f, 0f to 30_000f)) {
+                    keepCases += KeepCase(1000f, 1600f, 1000f, 3200f, scale, deg, offset, panX, panY, 64f)
+                }
+            }
+        }
+        for (k in keepCases) {
+            val (px, py) = LassoGeometry.keepPageOnScreenPan(
+                k.viewW, k.viewH, k.sheetW, k.sheetH, k.scale, k.deg, k.offset, k.panX, k.panY, k.keep,
+            )
+            val (vx, vy) = nearestOnScreen(k.viewW, k.viewH, k.sheetW, k.sheetH, k.scale, k.deg, k.offset, px, py)
+            val kx = minOf(k.keep, k.viewW / 2f)
+            val ky = minOf(k.keep, k.viewH / 2f)
+            assertTrue("$k -> $vx", vx >= kx - 0.5 && vx <= k.viewW - kx + 0.5)
+            assertTrue("$k -> $vy", vy >= ky - 0.5 && vy <= k.viewH - ky + 0.5)
+            // Settled: a second call (next frame) doesn't move the page.
+            val (qx, qy) = LassoGeometry.keepPageOnScreenPan(
+                k.viewW, k.viewH, k.sheetW, k.sheetH, k.scale, k.deg, k.offset, px, py, k.keep,
+            )
             assertEquals(px, qx, 0.5f)
             assertEquals(py, qy, 0.5f)
-            assertTrue(px > -50_000f && py > -50_000f)
         }
+
+        // Scroll slack: the sheet end reaches the screen edge along the page axis.
+        assertEquals(400f, LassoGeometry.pageScrollSlack(1000f, 1600f, 2f, 0f), 0.01f)
+        assertEquals(550f, LassoGeometry.pageScrollSlack(1000f, 1600f, 2f, 90f), 0.01f)
+        assertEquals(28.6f, LassoGeometry.pageScrollSlack(1600f, 1000f, 1.5f, 45f), 0.1f)
+        assertEquals(0f, LassoGeometry.pageScrollSlack(1000f, 1600f, 0.5f, 0f), 0.01f)
 
         assertEquals(
             "diary_2026-11-26_abc123.png",
