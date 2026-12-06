@@ -55,6 +55,7 @@ import kotlin.math.max
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -1177,7 +1178,17 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         var endY: Float,
         var dragged: Boolean = false,
     )
-    private data class Scrolling(val pointerId: Int, val downY: Float, val startOffset: Float)
+    private data class Scrolling(val pointerId: Int, val downX: Float, val downY: Float, val startOffset: Float)
+    private data class PageGesture(
+        val pointer1Id: Int,
+        val pointer2Id: Int,
+        val anchorX: Float,
+        val anchorY: Float,
+        val startAngleRad: Double,
+        val startDist: Float,
+        val startScale: Float,
+        val startRotation: Float,
+    )
     private data class Erasing(
         val pointerId: Int,
         var lastX: Float,
@@ -1353,6 +1364,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 itemDrag != null ||
                 areaDrag != null ||
                 twoFinger != null ||
+                pageGesture != null ||
                 drawing != null ||
                 washiPulling != null ||
                 erasing != null ||
@@ -1361,6 +1373,19 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private var areaDrag: AreaDrag? = null
         private var lassoing: Lassoing? = null
         private var twoFinger: TwoFingerTransform? = null
+        private var pageGesture: PageGesture? = null
+        // Page view: zoom, rotation and pan applied on top of the vertical scroll offset.
+        private var pageScale = 1f
+        private var pageRotation = 0f
+        private var pagePanX = 0f
+        private var pagePanY = 0f
+        private val pageMatrix = Matrix()
+        private val pageInverse = Matrix()
+        private val mapBuf = FloatArray(2)
+        private val visibleRect = RectF()
+        private var downViewX = 0f
+        private var downViewY = 0f
+        private val pageFill = Paint().apply { color = paperPalette.paper }
         private var mediaTap: MediaTap? = null
         private var pendingDeselectPointerId: Int? = null
         private var offset = 0f
@@ -1468,6 +1493,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             undoStack.clear()
             redoStack.clear()
             offset = 0f
+            resetPageView()
             strokes = emptyList()
             items = emptyList()
             persistedStrokes = emptyList()
@@ -1626,7 +1652,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private fun isNearViewport(item: PaperItem): Boolean {
             if (height <= 0) return true
             val margin = height.toFloat()
-            return item.y + item.height >= offset - margin && item.y <= offset + height + margin
+            val visible = visiblePaperRect()
+            return item.y + item.height >= visible.top - margin && item.y <= visible.bottom + margin
         }
 
         private fun requestItemBitmap(item: PaperItem, store: PaperItemsStore) {
@@ -1642,8 +1669,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
         }
 
-        fun viewportCenterX(): Float = (width / 2f).coerceAtLeast(120f * density)
-        fun viewportCenterY(): Float = offset + (height / 2f).coerceAtLeast(160f * density)
+        fun viewportCenterX(): Float = viewportCenter().first
+        fun viewportCenterY(): Float = viewportCenter().second
+        private fun viewportCenter() = toPaper((width / 2f).coerceAtLeast(120f * density), (height / 2f).coerceAtLeast(160f * density))
         fun maxNewItemWidth(): Float = (width * 0.58f).coerceAtLeast(160f * density)
 
         fun clearFinalizingContourPreview(itemId: String) {
@@ -1682,11 +1710,18 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             )
         }
 
-        /** Whole page: view width (or wider content), from the top down to the lowest content plus three 32dp ruled lines. */
-        fun diaryExportSnapshot(): SelectionExportSnapshot? {
-            if (strokes.isEmpty() && items.isEmpty()) return null
-            // Content written in landscape can sit past a portrait view's right edge; keep it.
-            var maxX = width.toFloat()
+        private var extentStrokes: List<Stroke>? = null
+        private var extentItems: List<PaperItem>? = null
+        private var extentWidth = -1
+        private val extent = FloatArray(2)
+
+        /**
+         * Right edge (plus 12dp when past the view) and lowest point of all content, cached per strokes/items list and width.
+         * Content written in landscape can sit past a portrait view's right edge; keep it.
+         */
+        private fun contentExtent(): FloatArray {
+            if (extentStrokes === strokes && extentItems === items && extentWidth == width) return extent
+            var maxX = 0f
             var maxY = 0f
             for (item in items) {
                 val b = LassoGeometry.rotatedRectBounds(item.x, item.y, item.width, item.height, item.rotation)
@@ -1699,10 +1734,23 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     maxY = maxOf(maxY, it.yMax)
                 }
             }
-            if (maxX > width) maxX += 12f * density
+            extent[0] = if (maxX > width) maxX + 12f * density else maxX
+            extent[1] = maxY
+            extentStrokes = strokes
+            extentItems = items
+            extentWidth = width
+            return extent
+        }
+
+        private fun pageWidth(): Float = maxOf(width.toFloat(), contentExtent()[0])
+
+        /** Whole page: view width (or wider content), from the top down to the lowest content plus three 32dp ruled lines. */
+        fun diaryExportSnapshot(): SelectionExportSnapshot? {
+            if (strokes.isEmpty() && items.isEmpty()) return null
+            val extent = contentExtent()
             return SelectionExportSnapshot(
                 date = currentDate,
-                bounds = RectF(0f, 0f, maxX, maxY + 3 * 32f * density),
+                bounds = RectF(0f, 0f, maxOf(width.toFloat(), extent[0]), extent[1] + 3 * 32f * density),
                 strokes = strokes,
                 items = items,
                 cropPad = 0f,
@@ -1714,7 +1762,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             if (strokes.isEmpty() && items.isEmpty()) return null
             return SelectionExportSnapshot(
                 date = currentDate,
-                bounds = RectF(0f, offset, width.toFloat(), offset + height),
+                bounds = RectF(visiblePaperRect()).apply {
+                    if (!intersect(0f, 0f, pageWidth(), sheetHeight)) set(0f, offset, width.toFloat(), offset + height)
+                },
                 strokes = strokes,
                 items = items,
                 cropPad = 0f,
@@ -2076,23 +2126,32 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             super.onSizeChanged(width, height, oldWidth, oldHeight)
             stopFling()
             sheetHeight = maxOf(sheetHeight, height * 2f)
-            offset = offset.coerceIn(0f, maxOffset())
+            offset = offset.coerceIn(minOffset(), maxOffset())
+            keepPageOnScreen()
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            val visible = visiblePaperRect()
+            val restore = canvas.save()
+            if (isPageTransformed()) {
+                canvas.drawColor(palette.wash)
+                canvas.concat(pageMatrix)
+                canvas.drawRect(0f, 0f, pageWidth(), sheetHeight, pageFill)
+            } else {
+                canvas.concat(pageMatrix)
+            }
             val spacing = 32f * density
-            var y = spacing - offset % spacing
-            while (y < height) {
-                canvas.drawLine(0f, y, width.toFloat(), y, guide)
+            var y = maxOf(spacing, ceil(visible.top / spacing) * spacing)
+            val guideBottom = minOf(visible.bottom, sheetHeight)
+            while (y < guideBottom) {
+                canvas.drawLine(0f, y, pageWidth(), y, guide)
                 y += spacing
             }
 
-            val restore = canvas.save()
-            canvas.translate(0f, -offset)
             val strokeMargin = 32f * density
-            val visibleTop = offset - strokeMargin
-            val visibleBottom = offset + height + strokeMargin
+            val visibleTop = visible.top - strokeMargin
+            val visibleBottom = visible.bottom + strokeMargin
             fun drawVisibleStroke(stroke: Stroke) {
                 val box = stroke.shape.computeBoundingBox()
                 if (box == null || (box.yMax >= visibleTop && box.yMin <= visibleBottom)) {
@@ -2204,7 +2263,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         it,
                         showCornerHandles = contourOrbit?.itemId != it.id,
                         confirmingDelete = confirmingDelete,
-                        viewportOffset = offset,
+                        viewportOffset = handleViewportTop(),
+                        viewportLeft = handleViewportLeft(),
                     )
                 } ?: selectionBounds?.let {
                     itemRenderer.drawAreaSelectionHandles(
@@ -2212,21 +2272,141 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         it,
                         selectionAllowsResize(),
                         confirmingDelete = confirmingDelete,
-                        viewportOffset = offset,
+                        viewportOffset = handleViewportTop(),
+                        viewportLeft = handleViewportLeft(),
                     )
                 }
             }
             lassoing?.let { active ->
                 itemRenderer.drawLassoPath(canvas, active.points)
             }
-            canvas.restoreToCount(restore)
-
             erasing?.let { active ->
-                val cursorY = active.lastY - offset
                 val radius = brushes.eraserRadiusPx
-                canvas.drawCircle(active.lastX, cursorY, radius, eraserFill)
-                canvas.drawCircle(active.lastX, cursorY, radius, eraserRing)
+                canvas.drawCircle(active.lastX, active.lastY, radius, eraserFill)
+                canvas.drawCircle(active.lastX, active.lastY, radius, eraserRing)
             }
+            canvas.restoreToCount(restore)
+        }
+
+        private fun isPageTransformed() = pageScale != 1f || pageRotation != 0f || pagePanX != 0f || pagePanY != 0f
+
+        /** Rebuilds paper-to-view [pageMatrix] and its inverse; scale and rotation pivot on the view center. */
+        private fun updatePageMatrix() {
+            val cx = width / 2f
+            val cy = height / 2f
+            pageMatrix.setTranslate(0f, -offset)
+            pageMatrix.postScale(pageScale, pageScale, cx, cy)
+            pageMatrix.postRotate(pageRotation, cx, cy)
+            pageMatrix.postTranslate(pagePanX, pagePanY)
+            pageMatrix.invert(pageInverse)
+        }
+
+        private fun toPaper(viewX: Float, viewY: Float): Pair<Float, Float> {
+            updatePageMatrix()
+            mapBuf[0] = viewX
+            mapBuf[1] = viewY
+            pageInverse.mapPoints(mapBuf)
+            return mapBuf[0] to mapBuf[1]
+        }
+
+        /** Paper-space bounds of what is on screen. */
+        private fun visiblePaperRect(): RectF {
+            updatePageMatrix()
+            visibleRect.set(0f, 0f, width.toFloat(), height.toFloat())
+            pageInverse.mapRect(visibleRect)
+            return visibleRect
+        }
+
+        // Selection handles stay below the screen top; that clamp means nothing on a rotated page.
+        private fun handleViewportTop(): Float =
+            if (pageRotation == 0f) visiblePaperRect().top else Float.NEGATIVE_INFINITY
+
+        private fun handleViewportLeft(): Float =
+            if (pageRotation == 0f) visiblePaperRect().left else Float.NEGATIVE_INFINITY
+
+        private fun resetPageView() {
+            pageGesture = null
+            pageScale = 1f
+            pageRotation = 0f
+            pagePanX = 0f
+            pagePanY = 0f
+        }
+
+        private fun startPageGesture(event: MotionEvent) {
+            drawing?.let { ink.cancelStroke(it.strokeId, event) }
+            drawing = null
+            lassoing = null
+            scrolling = null
+            recycleVelocityTracker()
+            stopFling()
+            mediaTap = null
+            pendingDeselectPointerId = null
+            val x1 = event.getX(0)
+            val y1 = event.getY(0)
+            val x2 = event.getX(1)
+            val y2 = event.getY(1)
+            val (anchorX, anchorY) = toPaper((x1 + x2) / 2f, (y1 + y2) / 2f)
+            pageGesture = PageGesture(
+                pointer1Id = event.getPointerId(0),
+                pointer2Id = event.getPointerId(1),
+                anchorX = anchorX,
+                anchorY = anchorY,
+                startAngleRad = atan2((y2 - y1).toDouble(), (x2 - x1).toDouble()),
+                startDist = hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()).toFloat().coerceAtLeast(1f),
+                startScale = pageScale,
+                startRotation = pageRotation,
+            )
+            invalidate()
+        }
+
+        private fun updatePageGesture(gesture: PageGesture, event: MotionEvent) {
+            val i1 = event.findPointerIndex(gesture.pointer1Id)
+            val i2 = event.findPointerIndex(gesture.pointer2Id)
+            if (i1 == -1 || i2 == -1) return
+            val x1 = event.getX(i1)
+            val y1 = event.getY(i1)
+            val x2 = event.getX(i2)
+            val y2 = event.getY(i2)
+            val dist = hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()).toFloat()
+            val angle = atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
+            pageRotation = LassoGeometry.snapPageRotation(
+                gesture.startRotation + Math.toDegrees(angle - gesture.startAngleRad).toFloat(),
+            )
+            pageScale = (gesture.startScale * dist / gesture.startDist).coerceIn(MIN_PAGE_SCALE, MAX_PAGE_SCALE)
+            if (pageRotation == 0f && abs(pageScale - 1f) < 0.06f) pageScale = 1f
+            // Pan so the paper point that started under the fingers' midpoint stays under it.
+            pagePanX = 0f
+            pagePanY = 0f
+            updatePageMatrix()
+            mapBuf[0] = gesture.anchorX
+            mapBuf[1] = gesture.anchorY
+            pageMatrix.mapPoints(mapBuf)
+            pagePanX = (x1 + x2) / 2f - mapBuf[0]
+            pagePanY = (y1 + y2) / 2f - mapBuf[1]
+            keepPageOnScreen()
+            invalidate()
+        }
+
+        /** Shifts the pan so at least 64dp of the page stays on screen; scroll and fling can't lose it off an edge. */
+        private fun keepPageOnScreen() {
+            if (!isPageTransformed()) return
+            updatePageMatrix()
+            visibleRect.set(0f, 0f, pageWidth(), sheetHeight)
+            pageMatrix.mapRect(visibleRect)
+            val keep = 64f * density
+            pagePanX += (keep - visibleRect.right).coerceAtLeast(0f) - (visibleRect.left - (width - keep)).coerceAtLeast(0f)
+            pagePanY += (keep - visibleRect.bottom).coerceAtLeast(0f) - (visibleRect.top - (height - keep)).coerceAtLeast(0f)
+        }
+
+        private fun finishPageGesture() {
+            pageGesture = null
+            if (pageScale == 1f && pageRotation == 0f) {
+                // Back at the normal view: drop sideways pan and fold vertical pan into the scroll offset.
+                offset = (offset - pagePanY).coerceIn(0f, maxOffset())
+                pagePanX = 0f
+                pagePanY = 0f
+            }
+            invalidate()
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent) = true
@@ -2249,8 +2429,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     val stylus = tool == MotionEvent.TOOL_TYPE_STYLUS
                     val stylusEraser = event.actionMasked == SAMSUNG_ACTION_PEN_DOWN || isStylusEraserButton(event, tool)
                     val first = action == MotionEvent.ACTION_DOWN
-                    val paperX = event.getX(index)
-                    val paperY = event.getY(index) + offset
+                    downViewX = event.getX(index)
+                    downViewY = event.getY(index)
+                    val (paperX, paperY) = toPaper(downViewX, downViewY)
                     val wasFlinging = first && tool == MotionEvent.TOOL_TYPE_FINGER && isFlinging()
                     if (first) cancelGesture()
 
@@ -2269,6 +2450,16 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             startTwoFingerTransform(event)
                             return true
                         }
+                        // No selection: two fingers zoom, rotate and pan the page. A finger stroke or lasso is dropped.
+                        val bothFingers = toolTypes.all { it == MotionEvent.TOOL_TYPE_FINGER }
+                        val pagePenBusy = erasing != null || washiPulling != null || contourOrbit != null ||
+                            itemDrag != null || areaDrag != null || twoFinger != null ||
+                            (drawing?.let { isNonFingerPointer(it.pointerId) } == true) ||
+                            (lassoing?.let { isNonFingerPointer(it.pointerId) } == true)
+                        if (!hasSelection && bothFingers && !stylusEraser && !pagePenBusy) {
+                            startPageGesture(event)
+                            return true
+                        }
                     }
 
                     if (activeTool == DiaryTool.SELECT && first && !stylusEraser) {
@@ -2280,7 +2471,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             invalidate()
                         } else if (tool == MotionEvent.TOOL_TYPE_FINGER) {
                             if (!wasFlinging && hasSelection) pendingDeselectPointerId = pointer
-                            startScrolling(pointer, event.getY(index), event)
+                            startScrolling(pointer, event.getX(index), event.getY(index), event)
                         }
                         return true
                     }
@@ -2324,7 +2515,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         pendingHistoryAction = null
                         cancelGesture()
                         requestUnbufferedDispatch(event)
-                        viewToPaper.setTranslate(0f, offset)
+                        updatePageMatrix()
+                        viewToPaper.set(pageInverse)
                         val brush = brushes.brushFor(activeTool)
                         drawing = Drawing(pointer, ink.startStroke(event, pointer, brush, viewToPaper))
                     } else if (first && tool == MotionEvent.TOOL_TYPE_FINGER) {
@@ -2334,19 +2526,21 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                 mediaTap = MediaTap(pointer, playable, event.getX(index), event.getY(index))
                             }
                         }
-                        startScrolling(pointer, event.getY(index), event)
+                        startScrolling(pointer, event.getX(index), event.getY(index), event)
                     }
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    pageGesture?.let { gesture ->
+                        updatePageGesture(gesture, event)
+                        return true
+                    }
                     twoFinger?.let { tf ->
                         val i1 = event.findPointerIndex(tf.pointer1Id)
                         val i2 = event.findPointerIndex(tf.pointer2Id)
                         if (i1 != -1 && i2 != -1) {
-                            val x1 = event.getX(i1)
-                            val y1 = event.getY(i1) + offset
-                            val x2 = event.getX(i2)
-                            val y2 = event.getY(i2) + offset
+                            val (x1, y1) = toPaper(event.getX(i1), event.getY(i1))
+                            val (x2, y2) = toPaper(event.getX(i2), event.getY(i2))
                             val midX = (x1 + x2) / 2f
                             val midY = (y1 + y2) / 2f
                             val angle = atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
@@ -2410,8 +2604,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     lassoing?.let { active ->
                         val pointerIndex = event.findPointerIndex(active.pointerId)
                         if (pointerIndex != -1) {
-                            val cx = event.getX(pointerIndex)
-                            val cy = event.getY(pointerIndex) + offset
+                            val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val last = active.points.last()
                             if (hypot((cx - last.first).toDouble(), (cy - last.second).toDouble()) >= 4f * density) {
                                 if (hasSelection) clearSelection()
@@ -2423,8 +2616,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     areaDrag?.let { drag ->
                         val pointerIndex = event.findPointerIndex(drag.pointerId)
                         if (pointerIndex != -1) {
-                            val cx = event.getX(pointerIndex)
-                            val cy = event.getY(pointerIndex) + offset
+                            val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val dx = cx - drag.downX
                             val dy = cy - drag.downY
                             if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density) {
@@ -2462,8 +2654,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     itemDrag?.let { drag ->
                         val pointerIndex = event.findPointerIndex(drag.pointerId)
                         if (pointerIndex != -1) {
-                            val cx = event.getX(pointerIndex)
-                            val cy = event.getY(pointerIndex) + offset
+                            val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             val dx = cx - drag.downX
                             val dy = cy - drag.downY
                             if (!drag.moved && hypot(dx.toDouble(), dy.toDouble()) > 4f * density) {
@@ -2480,8 +2671,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                 ink.cancelStroke(stroke.strokeId, event)
                                 drawing = null
                                 clearSelection()
-                                val cx = event.getX(pointerIndex)
-                                val cy = event.getY(pointerIndex) + offset
+                                val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                                 erasing = Erasing(stroke.pointerId, cx, cy, strokes)
                                 eraseSegment(cx, cy, cx, cy)
                                 invalidate()
@@ -2494,14 +2684,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         val pointerIndex = event.findPointerIndex(active.pointerId)
                         if (pointerIndex != -1) {
                             for (h in 0 until event.historySize) {
-                                val hx = event.getHistoricalX(pointerIndex, h)
-                                val hy = event.getHistoricalY(pointerIndex, h) + offset
+                                val (hx, hy) = toPaper(event.getHistoricalX(pointerIndex, h), event.getHistoricalY(pointerIndex, h))
                                 eraseSegment(active.lastX, active.lastY, hx, hy)
                                 active.lastX = hx
                                 active.lastY = hy
                             }
-                            val cx = event.getX(pointerIndex)
-                            val cy = event.getY(pointerIndex) + offset
+                            val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             eraseSegment(active.lastX, active.lastY, cx, cy)
                             active.lastX = cx
                             active.lastY = cy
@@ -2511,8 +2699,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     washiPulling?.let { pull ->
                         val pointerIndex = event.findPointerIndex(pull.pointerId)
                         if (pointerIndex != -1) {
-                            val cx = event.getX(pointerIndex)
-                            val cy = event.getY(pointerIndex) + offset
+                            val (cx, cy) = toPaper(event.getX(pointerIndex), event.getY(pointerIndex))
                             pull.endX = cx
                             pull.endY = cy
                             if (!pull.dragged && hypot((cx - pull.startX).toDouble(), (cy - pull.startY).toDouble()) >= 12f * density) {
@@ -2533,8 +2720,14 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                     pendingDeselectPointerId = null
                                 }
                             }
-                            offset = (scroll.startOffset + scroll.downY - moveY)
-                                .coerceIn(0f, maxOffset())
+                            // One finger scrolls along the page, whatever its zoom and rotation.
+                            mapBuf[0] = scroll.downX - event.getX(pointerIndex)
+                            mapBuf[1] = scroll.downY - moveY
+                            updatePageMatrix()
+                            pageInverse.mapVectors(mapBuf)
+                            offset = (scroll.startOffset + mapBuf[1])
+                                .coerceIn(minOffset(), maxOffset())
+                            keepPageOnScreen()
                             invalidate()
                         }
                     }
@@ -2543,6 +2736,17 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                     val pointer = event.getPointerId(index)
                     val canceled = Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
+
+                    pageGesture?.takeIf { pointer == it.pointer1Id || pointer == it.pointer2Id }?.let { gesture ->
+                        finishPageGesture()
+                        // The finger still down carries on as a one-finger scroll.
+                        val other = if (pointer == gesture.pointer1Id) gesture.pointer2Id else gesture.pointer1Id
+                        val otherIndex = event.findPointerIndex(other)
+                        if (!canceled && otherIndex != -1) {
+                            startScrolling(other, event.getX(otherIndex), event.getY(otherIndex), event)
+                        }
+                        return true
+                    }
 
                     twoFinger?.takeIf { pointer == it.pointer1Id || pointer == it.pointer2Id }?.let { tf ->
                         twoFinger = null
@@ -2721,10 +2925,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             confirmingDelete = false
             liveTransform = null
 
-            val x1 = event.getX(0)
-            val y1 = event.getY(0) + offset
-            val x2 = event.getX(1)
-            val y2 = event.getY(1) + offset
+            val (x1, y1) = toPaper(event.getX(0), event.getY(0))
+            val (x2, y2) = toPaper(event.getX(1), event.getY(1))
             val midX = (x1 + x2) / 2f
             val midY = (y1 + y2) / 2f
             val bounds = selectionBounds
@@ -2890,7 +3092,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     minY = groupMinY,
                     maxX = groupMaxX,
                     maxY = groupMaxY,
-                    sheetWidth = width.toFloat(),
+                    sheetWidth = pageWidth(),
                     sheetHeight = sheetHeight,
                 )
             } else {
@@ -3090,10 +3292,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 } else {
                     Float.POSITIVE_INFINITY
                 }
-                val minPillLeft = if (single.rotation != 0f) Float.NEGATIVE_INFINITY else 4f * density
+                val minPillLeft = if (single.rotation != 0f) Float.NEGATIVE_INFINITY else handleViewportLeft() + 4f * density
                 val copyCx = LassoGeometry.copyIconCenterX(left, right, single.kind == PaperItemKind.CONTOUR, density)
                 val minInlineLeft = maxOf(copyCx, if (single.kind == PaperItemKind.CONTOUR) left else copyCx) + 20f * density
-                val minPillTop = if (single.rotation != 0f) Float.NEGATIVE_INFINITY else offset + 4f * density
+                val minPillTop = if (single.rotation != 0f) Float.NEGATIVE_INFINITY else handleViewportTop() + 4f * density
                 hitTestTopHandles(localX, localY, right, top, copyCx, minPillLeft, minInlineLeft, minPillTop, minOf(distResize, distEdit))
                     ?.let { return applyTopHandleAction(it) }
 
@@ -3118,7 +3320,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 ) {
                     itemDrag = ItemDrag(pointer, single.id, DragMode.MOVE, paperX, paperY, single, items)
                     if (single.kind == PaperItemKind.CONTOUR) {
-                        scheduleContourOrbit(pointer, single, paperX, paperY - offset)
+                        scheduleContourOrbit(pointer, single, downViewX, downViewY)
                     }
                     return true
                 }
@@ -3138,7 +3340,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         Float.POSITIVE_INFINITY
                     }
 
-                    hitTestTopHandles(paperX, paperY, right, top, copyCx, 4f * density, copyCx + 20f * density, offset + 4f * density, distResize)
+                    hitTestTopHandles(paperX, paperY, right, top, copyCx, handleViewportLeft() + 4f * density, copyCx + 20f * density, handleViewportTop() + 4f * density, distResize)
                         ?.let { return applyTopHandleAction(it) }
 
                     if (confirmingDelete) {
@@ -3238,7 +3440,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         private fun keepOnSheet(item: PaperItem): PaperItem {
             val (x, y) = LassoGeometry.clampRotatedItemToSheet(
-                item.x, item.y, item.width, item.height, item.rotation, width.toFloat(), sheetHeight,
+                item.x, item.y, item.width, item.height, item.rotation, pageWidth(), sheetHeight,
             )
             return item.copy(x = x, y = y)
         }
@@ -3267,6 +3469,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 invalidate()
             }
             itemDrag = null
+            if (pageGesture != null) {
+                finishPageGesture()
+            }
             if (areaDrag != null || twoFinger != null || lassoing != null || liveTransform != null) {
                 areaDrag = null
                 twoFinger = null
@@ -3279,7 +3484,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             stopFling()
             recycleVelocityTracker()
             scrolling?.let {
-                offset = it.startOffset.coerceIn(0f, maxOffset())
+                offset = it.startOffset.coerceIn(minOffset(), maxOffset())
                 invalidate()
             }
             scrolling = null
@@ -3288,9 +3493,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         private fun isFlinging(): Boolean = activeFling != null
 
-        private fun startScrolling(pointerId: Int, downY: Float, event: MotionEvent) {
+        private fun startScrolling(pointerId: Int, downX: Float, downY: Float, event: MotionEvent) {
             stopFling()
-            scrolling = Scrolling(pointerId, downY, offset)
+            scrolling = Scrolling(pointerId, downX, downY, offset)
             lastScrollMoveEventTimeMs = event.eventTime
             recycleVelocityTracker()
             velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
@@ -3307,9 +3512,13 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 val releaseGapMs = event.eventTime - lastScrollMoveEventTimeMs
                 if (releaseGapMs <= KineticScroller.RELEASE_STOPPED_GAP_MS) {
                     tracker.computeCurrentVelocity(1000, maxFlingVelocity)
-                    val velocityY = tracker.getYVelocity(pointerId)
-                    if (abs(velocityY) >= minFlingVelocity) {
-                        startFling(-velocityY)
+                    mapBuf[0] = tracker.getXVelocity(pointerId)
+                    mapBuf[1] = tracker.getYVelocity(pointerId)
+                    updatePageMatrix()
+                    pageInverse.mapVectors(mapBuf)
+                    val velocityY = mapBuf[1]
+                    if (abs(velocityY) * pageScale >= minFlingVelocity) {
+                        startFling(-velocityY * pageScale)
                     }
                 }
             } finally {
@@ -3317,17 +3526,18 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
         }
 
+        /** [velocityY] is screen speed along the page; the glide covers the same screen distance at any zoom. */
         private fun startFling(velocityY: Float) {
             val spec = KineticScroller.createFling(
                 startOffset = offset,
                 velocityPxPerSec = velocityY,
-                minOffset = 0f,
+                minOffset = minOffset(),
                 maxOffset = maxOffset(),
                 pixelsPerInch = density * 160f,
                 startTimeNanos = System.nanoTime(),
             ) ?: return
             stopFling()
-            activeFling = spec
+            activeFling = spec.copy(totalDistance = spec.totalDistance / pageScale)
             Choreographer.getInstance().postFrameCallback(flingFrameCallback)
         }
 
@@ -3335,6 +3545,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             val spec = activeFling ?: return
             val (nextOffset, finished) = spec.offsetAt(frameTimeNanos)
             offset = nextOffset
+            keepPageOnScreen()
             invalidate()
             if (finished) {
                 activeFling = null
@@ -3774,7 +3985,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
         }
 
-        private fun maxOffset() = (sheetHeight - height).coerceAtLeast(0f)
+        private fun maxOffset() = (sheetHeight - height).coerceAtLeast(0f) + scrollSlack()
+        private fun minOffset() = -scrollSlack()
+
+        // Zoomed in or turned sideways, less paper fits on screen; let one finger scroll to the page's ends.
+        private fun scrollSlack(): Float =
+            if (isPageTransformed()) (height - visiblePaperRect().height()).coerceAtLeast(0f) / 2f else 0f
     }
 
     private data class PreloadKey(val idOrRef: String, val token: Long)
@@ -3825,6 +4041,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             item.kind == PaperItemKind.STICKER || item.kind == PaperItemKind.HANZI -> R.string.ink_save_failed
             else -> R.string.media_import_failed
         }
+
+        const val MIN_PAGE_SCALE = 0.5f
+        const val MAX_PAGE_SCALE = 4f
 
         // Samsung One UI sends custom MotionEvent actions when the S Pen side button is held.
         const val SAMSUNG_ACTION_PEN_DOWN = 211
