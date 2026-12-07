@@ -54,7 +54,7 @@ The app creates no account. It uses the network only if you connect your own Clo
 1. Open Diary. Scroll the months, or tap **Today**.
 2. Tap a date. The ruled page for that day opens.
 3. Write with the stylus. Switch between **Pen** and **Brush**, and tap the size chip (it shows something like `2.5dp`) to change ink color and thickness.
-4. Use a finger to scroll down the page. The sheet is about two screens tall.
+4. Use a finger to scroll down the page. The sheet starts two screens tall and grows as you write.
 5. Add a sticker, a photo, a video, an audio clip, or a character card from the toolbar. **Select** lassos ink and items. Two fingers rotate and scale the selection. A corner handle resizes the selection (an item or a lassoed area), except audio.
 6. Use the arrows beside the date, or hold the date and slide, to visit another day. Writing saves as you go.
 7. Tap **Calendar** to return to the month. Long-press a date to add, replace, or remove its pin.

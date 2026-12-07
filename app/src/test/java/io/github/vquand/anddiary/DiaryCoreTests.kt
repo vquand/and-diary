@@ -1733,8 +1733,23 @@ class DiaryCoreTests {
             assertArrayEquals(byteArrayOf(6), File(dirB, "pins/2026-11-30.pin").readBytes())
             assertEquals("theme=dark\ntoolbar=icon_only\n", File(dirB, "settings.txt").readText())
 
-            // Closing the sheet lets the deferred day update pull cleanly with its media and ink.
-            val fullPull = engineB.sync(creds, isActiveOpenDate = { false })
+            // With a guard, a touched open page is not even downloaded for; a settled one is claimed,
+            // written and released (the page reloads) while it stays open.
+            val calls = mutableListOf<String>()
+            val guard = object : OpenDayGuard {
+                var settled = false
+                override fun mayPull(date: java.time.LocalDate) = settled.also { calls += "mayPull" }
+                override fun claim(date: java.time.LocalDate) = settled.also { calls += "claim" }
+                override fun release(date: java.time.LocalDate) { calls += "release" }
+            }
+            val guardedB = CloudflareSyncEngine(dirB, transport, openDay = guard)
+            assertEquals(0, guardedB.sync(creds, isActiveOpenDate = { it == date }).pulledDays)
+            assertEquals(listOf("mayPull"), calls)
+            assertFalse(File(dirB, "entries/2026-11-30.ink").exists())
+            guard.settled = true
+            calls.clear()
+            val fullPull = guardedB.sync(creds, isActiveOpenDate = { it == date })
+            assertEquals(listOf("mayPull", "claim", "release"), calls)
             assertEquals(1, fullPull.pulledDays)
             assertArrayEquals(inkPayload, File(dirB, "entries/2026-11-30.ink").readBytes())
             assertArrayEquals(photoBytes, File(dirB, "media/2026-11-30/photo-1.webp").readBytes())
@@ -1967,20 +1982,6 @@ class DiaryCoreTests {
         } finally {
             server.stop(0)
         }
-    }
-
-    @Test
-    fun syncHoldsOnlyAnOpenDayThatMayHoldUnsavedEdits() {
-        val open = java.time.LocalDate.of(2026, 12, 7)
-        val other = java.time.LocalDate.of(2026, 12, 6)
-        // Open and touched: held.
-        assertTrue(CloudflareSyncManager.holdsOpenDay(open, active = open, clean = null))
-        // Open but untouched since load: sync may replace it and the page reloads.
-        assertFalse(CloudflareSyncManager.holdsOpenDay(open, active = open, clean = open))
-        // A clean mark left from another day does not free this one.
-        assertTrue(CloudflareSyncManager.holdsOpenDay(open, active = open, clean = other))
-        assertFalse(CloudflareSyncManager.holdsOpenDay(other, active = open, clean = null))
-        assertFalse(CloudflareSyncManager.holdsOpenDay(open, active = null, clean = null))
     }
 
     @Test

@@ -455,6 +455,21 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
     }
 
+    /** Set while sync writes this day; touches are dropped until the page reloads. */
+    private var syncFrozen = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (syncFrozen) return true
+        // Toolbar, popovers and page alike: any touch may start an edit, so sync stops replacing this day.
+        paper.touchedSinceLoad = true
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun settledForSync(): Boolean =
+        isAttachedToWindow && !isSwitchingDate && paper.settledForSync() &&
+            listOf(clearDialog, stickerDialog, hanziDialog, contourDialog, songDialog, brushBankDialog).all { it == null } &&
+            DayState.of(currentDate).let { it.inFlightSaves.get() == 0 && it.protectedSnapshot().isEmpty() }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         attachedSheets.add(this)
@@ -463,6 +478,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
+        syncFrozen = false
         attachedSheets.remove(this)
         if (attachedSheets.isEmpty()) {
             CloudflareSyncManager.setActiveOpenDate(null)
@@ -612,7 +628,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         baseRef: String?,
     ) {
         songDialog?.dismiss()
-        CloudflareSyncManager.setOpenDayClean(targetDate, clean = false)
         var exists = baseRef != null
         var shown: Dialog? = null
         shown = SongPracticeDialog.show(
@@ -792,6 +807,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             token
         }
         val state = DayState.of(targetDate)
+        state.inFlightSaves.incrementAndGet()
         ioExecutor.execute {
             var createdItem: PaperItem? = null
             try {
@@ -898,6 +914,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         Toast.makeText(context, failureToastRes, Toast.LENGTH_LONG).show()
                     }
                 }
+            } finally {
+                // Posted after the commit's own post, so the sheet holds the commit before the count drops.
+                mainHandler.post { state.inFlightSaves.decrementAndGet() }
             }
         }
     }
@@ -1469,6 +1488,14 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private var persistedStrokes = emptyList<Stroke>()
         private var persistedItems = emptyList<PaperItem>()
         private var loadedDiskItemRevision = 0L
+
+        /** Any touch on the sheet or save since the last load; sync then leaves this day alone. */
+        var touchedSinceLoad = false
+
+        /** Nothing in memory or in flight that is not on disk yet, so sync may replace the day and reload. */
+        fun settledForSync(): Boolean =
+            readable && !loading && !touchedSinceLoad && drawing == null && erasing == null && washiPulling == null &&
+                finishing.isEmpty() && pendingBackgroundCommits.isEmpty() && !hanziPickInFlight
         private var selectedItemIds: Set<String> = emptySet()
         private var selectedStrokeIndices: Set<Int> = emptySet()
         private var selectionBounds: RectF? = null
@@ -1654,13 +1681,13 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             confirmingDelete = false
             undoStack.clear()
             redoStack.clear()
-            offset = 0f
-            sheetHeight = height * 2f
-            resetPageView()
             strokes = emptyList()
             items = emptyList()
             persistedStrokes = emptyList()
             persistedItems = emptyList()
+            offset = 0f
+            sheetHeight = height * 2f
+            resetPageView()
             // The outer toolbar (and `paper` itself) is not constructed yet while Paper's own init runs.
             if (!initial) updateHistoryButtons()
             invalidate()
@@ -1699,13 +1726,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                 preloadMediaBitmaps()
                                 updateHistoryButtons()
                                 invalidate()
-                                // Fresh from disk, so sync may replace this day and reload it until it is touched.
-                                // Not while a stroke or a practice dialog may still save into the old version.
-                                val settled = pendingBackgroundCommits.isEmpty() && songDialog == null && hanziDialog == null &&
-                                    finishing.values.none { it.entry.date == capturedEntry.date }
-                                if (settled) {
-                                    CloudflareSyncManager.setOpenDayClean(capturedEntry.date, clean = true)
-                                }
+                                touchedSinceLoad = false
                                 drainPendingBackgroundCommits()
                             }
                         }
@@ -1881,6 +1902,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private var extentStrokes: List<Stroke>? = null
         private var extentItems: List<PaperItem>? = null
         private var extentWidth = -1
+        private var extentHeight = -1
         private val extent = FloatArray(2)
 
         /**
@@ -1888,7 +1910,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
          * Content written in landscape can sit past a portrait view's right edge; keep it.
          */
         private fun contentExtent(): FloatArray {
-            if (extentStrokes === strokes && extentItems === items && extentWidth == width) return extent
+            if (extentStrokes === strokes && extentItems === items && extentWidth == width && extentHeight == height) return extent
             var maxX = 0f
             var maxY = 0f
             for (item in items) {
@@ -1910,6 +1932,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             extentStrokes = strokes
             extentItems = items
             extentWidth = width
+            extentHeight = height
             return extent
         }
 
@@ -2632,9 +2655,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         @SuppressLint("ClickableViewAccessibility") // Ink uses pointer positions and has no click action.
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (!readable || isSwitchingDate) return false
-            // Any touch may start an edit (a stroke, a lasso, a practice dialog), so sync stops replacing
-            // this day under the page until it is closed.
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) CloudflareSyncManager.setOpenDayClean(entry.date, clean = false)
             palmGuard.track(event)
             val index = event.actionIndex
             when (event.actionMasked) {
@@ -4047,6 +4067,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 ok
             }
             if (!cleared) return
+            offset = 0f
+            sheetHeight = height * 2f
             resetPageView()
             loadSeq++
             cancelPendingHanziPick()
@@ -4121,7 +4143,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             if (!readable) return false
             val capturedEntry = entry
             val capturedStore = itemsStore
-            CloudflareSyncManager.setOpenDayClean(capturedEntry.date, clean = false)
+            touchedSinceLoad = true
             val state = DayState.of(capturedEntry.date)
             val startGen = state.clearGen.get()
             val prevStrokes = persistedStrokes
@@ -4257,6 +4279,28 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     /** Entry point for code outside the sheet (sync) to make open sheets reload a day from disk. */
     internal object DiskEvents {
         fun dayChanged(date: LocalDate) = notifyAttachedSheetsDiskChanged(date)
+
+        private fun showing(date: LocalDate) = attachedSheets.filter { it.isAttachedToWindow && it.currentDate == date }
+
+        /** Main thread. Whether every sheet showing [date] holds nothing that is not on disk. */
+        fun mayReplaceOpenDay(date: LocalDate): Boolean = showing(date).all { it.settledForSync() }
+
+        /** Main thread. If still settled, freezes those sheets so no touch lands before [releaseOpenDay]. */
+        fun claimOpenDay(date: LocalDate): Boolean {
+            val sheets = showing(date)
+            if (!sheets.all { it.settledForSync() }) return false
+            sheets.forEach { it.syncFrozen = true }
+            return true
+        }
+
+        /** Main thread. Unfreezes and reloads, whether or not the write happened. */
+        fun releaseOpenDay(date: LocalDate) {
+            for (sheet in attachedSheets.toList()) {
+                if (!sheet.syncFrozen) continue
+                sheet.syncFrozen = false
+                if (sheet.currentDate == date) sheet.paper.startLoad()
+            }
+        }
     }
 
     private companion object {

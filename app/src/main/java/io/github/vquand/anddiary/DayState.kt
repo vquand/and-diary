@@ -15,6 +15,8 @@ internal class DayState private constructor(val date: LocalDate) {
     val diskRev = AtomicLong(0)
     val inkWriteFailed = AtomicBoolean(false)
     val itemsWriteFailed = AtomicBoolean(false)
+    /** Background item saves (contour, song, import) between start and their commit reaching the sheet. */
+    val inFlightSaves = AtomicInteger(0)
 
     private val protectedCounts = HashMap<String, Int>()
 
