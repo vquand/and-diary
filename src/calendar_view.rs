@@ -356,10 +356,9 @@ fn year_post(year: i32, palette: Palette) -> impl IntoElement {
                     window.paint_path(path, color);
                 }
             };
-            // Dark lacquer for the eave, brackets and beam ends in both themes; the text colour
-            // turns pale in dark mode.
+            // Weathered wood for the eave, brackets and beam ends; muted keeps contrast in both themes.
             let lacquer = rgb(palette.accent);
-            let ink = gpui::Rgba { r: lacquer.r * 0.35, g: lacquer.g * 0.3, b: lacquer.b * 0.3, a: 1. };
+            let ink = rgb(palette.muted);
             let rect = |x0: f32, y0: f32, x1: f32, y1: f32| [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
             // Eave: a flat ridge whose tips sweep up.
             paint(
