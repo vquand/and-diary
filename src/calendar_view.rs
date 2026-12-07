@@ -335,8 +335,8 @@ fn ink_grid(weeks: usize, color: u32) -> impl IntoElement {
     .inset_0()
 }
 
-/// The year as a red-lacquer pillar of an old Chinese or Japanese house: an upturned eave cap and
-/// bracket on top, the digits written down the shaft, a stone plinth below.
+/// The year on a red-lacquer beam of an old Chinese or Japanese house: an eave with upturned tips on
+/// top, brackets under it, and dark beam ends either side of the board the digits are written on.
 fn year_post(year: i32, palette: Palette) -> impl IntoElement {
     let frame = canvas(
         |_, _, _| (),
@@ -356,47 +356,50 @@ fn year_post(year: i32, palette: Palette) -> impl IntoElement {
                     window.paint_path(path, color);
                 }
             };
-            // Dark lacquer for the beam and bracket in both themes; the text colour turns pale in dark mode.
+            // Dark lacquer for the eave, brackets and beam ends in both themes; the text colour
+            // turns pale in dark mode.
             let lacquer = rgb(palette.accent);
             let ink = gpui::Rgba { r: lacquer.r * 0.35, g: lacquer.g * 0.3, b: lacquer.b * 0.3, a: 1. };
-            // Eave beam: a flat ridge whose tips sweep up, then the bracket block it rests on.
+            let rect = |x0: f32, y0: f32, x1: f32, y1: f32| [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+            // Eave: a flat ridge whose tips sweep up.
             paint(
-                &[(0., 0.), (0.2, 0.06), (0.8, 0.06), (1., 0.), (0.88, 0.12), (0.12, 0.12)],
-                &[(1, (0.08, 0.06)), (3, (0.92, 0.06))],
+                &[(0., 0.), (0.12, 0.14), (0.88, 0.14), (1., 0.), (0.94, 0.26), (0.06, 0.26)],
+                &[(1, (0.04, 0.14)), (3, (0.96, 0.14))],
                 ink,
             );
-            paint(&[(0.27, 0.12), (0.73, 0.12), (0.68, 0.19), (0.32, 0.19)], &[], ink.opacity(0.9));
-            // Lacquered shaft, darker along its edges where it rounds away.
-            paint(&[(0.24, 0.19), (0.76, 0.19), (0.76, 0.89), (0.24, 0.89)], &[], lacquer);
-            paint(&[(0.24, 0.19), (0.31, 0.19), (0.31, 0.89), (0.24, 0.89)], &[], ink.opacity(0.22));
-            paint(&[(0.69, 0.19), (0.76, 0.19), (0.76, 0.89), (0.69, 0.89)], &[], ink.opacity(0.22));
-            // Stone plinth, wider at the foot.
-            paint(&[(0.2, 0.89), (0.8, 0.89), (0.9, 1.), (0.1, 1.)], &[], rgb(palette.muted));
+            for x in [0.14, 0.76] {
+                paint(&rect(x, 0.26, x + 0.1, 0.36), &[], ink.opacity(0.9));
+            }
+            // The board, shaded where it rounds away top and bottom.
+            paint(&rect(0.08, 0.36, 0.92, 0.94), &[], lacquer);
+            paint(&rect(0.08, 0.36, 0.92, 0.43), &[], ink.opacity(0.3));
+            paint(&rect(0.08, 0.87, 0.92, 0.94), &[], ink.opacity(0.3));
+            for x in [0.02, 0.92] {
+                paint(&rect(x, 0.4, x + 0.06, 0.9), &[], ink);
+            }
         },
     )
     .absolute()
     .inset_0();
-    let digits = year.to_string().chars().map(|digit| div().child(digit.to_string())).collect::<Vec<_>>();
     div()
         .relative()
-        .w(px(30.))
-        .h(px(60.))
+        .w(px(72.))
+        .h(px(36.))
         .child(frame)
         .child(
             div()
                 .absolute()
-                .top(px(12.))
+                .top(px(14.))
                 .left_0()
                 .w_full()
                 .flex()
-                .flex_col()
-                .items_center()
+                .justify_center()
                 .font_family("Noto Serif")
-                .text_size(px(10.))
-                .line_height(px(10.))
+                .text_size(px(14.))
+                .line_height(px(17.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(palette.paper))
-                .children(digits),
+                .child(year.to_string()),
         )
 }
 
