@@ -1655,6 +1655,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             undoStack.clear()
             redoStack.clear()
             offset = 0f
+            sheetHeight = height * 2f
             resetPageView()
             strokes = emptyList()
             items = emptyList()
@@ -1903,6 +1904,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
             extent[0] = if (maxX > width) maxX + 12f * density else maxX
             extent[1] = maxY
+            // The sheet grows to keep a screen of empty paper below the lowest content. It never shrinks
+            // while the day is open, so erasing near the bottom does not pull the page out from under you.
+            sheetHeight = maxOf(sheetHeight, maxY + height)
             extentStrokes = strokes
             extentItems = items
             extentWidth = width
@@ -4234,7 +4238,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         }
 
         // A pan along the page shifts which offsets show its ends, so the scroll bounds move with it.
-        private fun maxOffset() = (sheetHeight - height).coerceAtLeast(0f) + scrollSlack() + panAlongPage()
+        private fun maxOffset(): Float {
+            contentExtent() // grows sheetHeight if the content changed since the last frame
+            return (sheetHeight - height).coerceAtLeast(0f) + scrollSlack() + panAlongPage()
+        }
         private fun minOffset() = -scrollSlack() + panAlongPage()
 
         private fun panAlongPage(): Float =
