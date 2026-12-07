@@ -1970,6 +1970,20 @@ class DiaryCoreTests {
     }
 
     @Test
+    fun syncHoldsOnlyAnOpenDayThatMayHoldUnsavedEdits() {
+        val open = java.time.LocalDate.of(2026, 12, 7)
+        val other = java.time.LocalDate.of(2026, 12, 6)
+        // Open and touched: held.
+        assertTrue(CloudflareSyncManager.holdsOpenDay(open, active = open, clean = null))
+        // Open but untouched since load: sync may replace it and the page reloads.
+        assertFalse(CloudflareSyncManager.holdsOpenDay(open, active = open, clean = open))
+        // A clean mark left from another day does not free this one.
+        assertTrue(CloudflareSyncManager.holdsOpenDay(open, active = open, clean = other))
+        assertFalse(CloudflareSyncManager.holdsOpenDay(other, active = open, clean = null))
+        assertFalse(CloudflareSyncManager.holdsOpenDay(open, active = null, clean = null))
+    }
+
+    @Test
     fun moonIdlesShortOfItsPathThenFinishesFromWhereItWas() {
         assertEquals(0f, MoonProgress.idle(0), 0f)
         assertTrue(MoonProgress.idle(3_000) < 0.6f)

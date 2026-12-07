@@ -1697,6 +1697,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                 preloadMediaBitmaps()
                                 updateHistoryButtons()
                                 invalidate()
+                                // Fresh from disk, so sync may replace this day and reload it until it is touched.
+                                if (pendingBackgroundCommits.isEmpty()) {
+                                    CloudflareSyncManager.setOpenDayClean(capturedEntry.date, clean = true)
+                                }
                                 drainPendingBackgroundCommits()
                             }
                         }
@@ -2699,6 +2703,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     val shouldWashi = onSheet && !shouldErase && activeTool == DiaryTool.WASHI_TAPE && (stylus || fingerAllowed)
                     val shouldDraw = onSheet && !shouldErase && !shouldWashi && activeTool != DiaryTool.SELECT && (stylus || fingerAllowed)
 
+                    // A stroke has begun: sync must not replace the day under it until it is saved.
+                    if (shouldErase || shouldWashi || shouldDraw) CloudflareSyncManager.setOpenDayClean(entry.date, clean = false)
                     if (drawing == null && erasing == null && washiPulling == null && shouldErase) {
                         pendingHistoryAction = null
                         cancelGesture()
@@ -4106,6 +4112,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             if (!readable) return false
             val capturedEntry = entry
             val capturedStore = itemsStore
+            CloudflareSyncManager.setOpenDayClean(capturedEntry.date, clean = false)
             val state = DayState.of(capturedEntry.date)
             val startGen = state.clearGen.get()
             val prevStrokes = persistedStrokes

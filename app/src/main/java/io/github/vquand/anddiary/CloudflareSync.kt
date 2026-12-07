@@ -1618,6 +1618,10 @@ internal object CloudflareSyncManager {
     @Volatile
     private var activeOpenDate: LocalDate? = null
 
+    /** The open day while its page still matches disk: loaded and not touched or saved since. */
+    @Volatile
+    private var cleanOpenDate: LocalDate? = null
+
     @Volatile
     private var syncingNow = false
 
@@ -1625,10 +1629,29 @@ internal object CloudflareSyncManager {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     fun setActiveOpenDate(date: LocalDate?) {
+        if (date != activeOpenDate) cleanOpenDate = null
         activeOpenDate = date
     }
 
+    /**
+     * The page calls this with clean = true once it has loaded a day from disk, and with false on the
+     * first touch or save. While clean, sync may replace the open day on disk and the page reloads it,
+     * so a day that arrives while you look at it shows up without leaving the page.
+     */
+    fun setOpenDayClean(date: LocalDate, clean: Boolean) {
+        if (clean) {
+            cleanOpenDate = date
+        } else if (cleanOpenDate == date) {
+            cleanOpenDate = null
+        }
+    }
+
+    /** Whether sync must leave this day alone because its open page may hold edits not on disk. */
+    internal fun holdsOpenDay(date: LocalDate, active: LocalDate?, clean: LocalDate?): Boolean =
+        date == active && date != clean
+
     fun markDayDirty(context: Context, date: LocalDate, deleted: Boolean = false) {
+        setOpenDayClean(date, clean = false)
         val appContext = context.applicationContext
         CloudflareSyncEngine(appContext.filesDir).markDayDirty(date, deleted)
         scheduleDebouncedSync(appContext)
@@ -1724,7 +1747,7 @@ internal object CloudflareSyncManager {
                 onDayApplied = { date -> mainHandler.post { InkSheet.DiskEvents.dayChanged(date) } },
             ).sync(
                 credentials = creds,
-                isActiveOpenDate = { date -> activeOpenDate == date },
+                isActiveOpenDate = { date -> holdsOpenDay(date, activeOpenDate, cleanOpenDate) },
             )
             val partialError = outcome.firstError
             if (partialError == null) {
