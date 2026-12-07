@@ -393,6 +393,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             val retained = paper.currentMediaRefs()
             paper.flushPendingBackgroundCommitsOffSheet()
             pruneUnusedMediaAsync(oldStore, retained)
+            syncFrozen = false
             currentDate = targetDate
             entry = InkEntry(context, targetDate, brushes)
             itemsStore = PaperItemsStore(context, targetDate)
@@ -467,7 +468,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
     private fun settledForSync(): Boolean =
         isAttachedToWindow && !isSwitchingDate && paper.settledForSync() &&
-            listOf(clearDialog, stickerDialog, hanziDialog, contourDialog, songDialog, brushBankDialog).all { it == null } &&
+            listOf(clearDialog, stickerDialog, hanziDialog, contourDialog, songDialog, brushBankDialog, exportDialog).all { it == null } &&
+            !mediaPlayback.isActive &&
             DayState.of(currentDate).let { it.inFlightSaves.get() == 0 && it.protectedSnapshot().isEmpty() }
 
     override fun onAttachedToWindow() {
@@ -1620,6 +1622,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         val oldEntry = owner.entry
                         val startGen = owner.clearGen
                         val state = DayState.of(oldEntry.date)
+                        state.inFlightSaves.incrementAndGet()
                         entryWriteExecutor.execute {
                             try {
                                 var appended = false
@@ -1643,6 +1646,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                         Toast.makeText(context, R.string.ink_save_failed, Toast.LENGTH_LONG).show()
                                     }
                                 }
+                            } finally {
+                                mainHandler.post { state.inFlightSaves.decrementAndGet() }
                             }
                         }
                     }
@@ -1665,6 +1670,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         fun startLoad(initial: Boolean = false) {
             val seq = ++loadSeq
             cancelPendingHanziPick()
+            // Reset when the load starts, so a touch while it loads (a popover, the media picker) still counts.
+            touchedSinceLoad = false
             loading = true
             readable = false
             pendingHistoryAction = null
@@ -1726,7 +1733,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                 preloadMediaBitmaps()
                                 updateHistoryButtons()
                                 invalidate()
-                                touchedSinceLoad = false
                                 drainPendingBackgroundCommits()
                             }
                         }
@@ -4298,7 +4304,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             for (sheet in attachedSheets.toList()) {
                 if (!sheet.syncFrozen) continue
                 sheet.syncFrozen = false
-                if (sheet.currentDate == date) sheet.paper.startLoad()
+                if (sheet.currentDate != date || sheet.isSwitchingDate) continue
+                sheet.mediaPlayback.release()
+                // dayChanged has usually started the reload already; start one only if the write failed.
+                if (!sheet.paper.loading) sheet.paper.startLoad()
             }
         }
     }

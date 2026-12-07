@@ -1679,7 +1679,7 @@ internal object CloudflareSyncManager {
         val started = AtomicBoolean(false)
         val done = CountDownLatch(1)
         var result = false
-        mainHandler.post {
+        val posted = mainHandler.post {
             if (started.compareAndSet(false, true)) {
                 try {
                     result = block()
@@ -1688,6 +1688,7 @@ internal object CloudflareSyncManager {
                 }
             }
         }
+        if (!posted) return false
         // A late block must not freeze the page after we gave up, so it only runs if it starts in time.
         if (!done.await(2, TimeUnit.SECONDS) && started.compareAndSet(false, true)) return false
         done.await()

@@ -1737,16 +1737,25 @@ class DiaryCoreTests {
             // written and released (the page reloads) while it stays open.
             val calls = mutableListOf<String>()
             val guard = object : OpenDayGuard {
-                var settled = false
-                override fun mayPull(date: java.time.LocalDate) = settled.also { calls += "mayPull" }
-                override fun claim(date: java.time.LocalDate) = settled.also { calls += "claim" }
+                var mayPull = false
+                var claim = false
+                override fun mayPull(date: java.time.LocalDate) = mayPull.also { calls += "mayPull" }
+                override fun claim(date: java.time.LocalDate) = claim.also { calls += "claim" }
                 override fun release(date: java.time.LocalDate) { calls += "release" }
             }
             val guardedB = CloudflareSyncEngine(dirB, transport, openDay = guard)
             assertEquals(0, guardedB.sync(creds, isActiveOpenDate = { it == date }).pulledDays)
             assertEquals(listOf("mayPull"), calls)
             assertFalse(File(dirB, "entries/2026-11-30.ink").exists())
-            guard.settled = true
+            // Touched during the download: the claim fails, nothing is written or released, and the
+            // cursor holds, so the pull below still gets the day.
+            guard.mayPull = true
+            calls.clear()
+            assertEquals(0, guardedB.sync(creds, isActiveOpenDate = { it == date }).pulledDays)
+            assertEquals(listOf("mayPull", "claim"), calls)
+            assertFalse(File(dirB, "entries/2026-11-30.ink").exists())
+            assertFalse(File(dirB, "entries/2026-11-30.items").exists())
+            guard.claim = true
             calls.clear()
             val fullPull = guardedB.sync(creds, isActiveOpenDate = { it == date })
             assertEquals(listOf("mayPull", "claim", "release"), calls)
@@ -1764,8 +1773,12 @@ class DiaryCoreTests {
 
             assertTrue(serverMedia.isEmpty())
 
-            val deletePull = engineB.sync(creds)
-            assertEquals(1, deletePull.pulledDays)
+            // The tombstone through the guard, with a failure after the write: the claim is still released.
+            calls.clear()
+            val failingB = CloudflareSyncEngine(dirB, transport, openDay = guard, onDayApplied = { error("reload failed") })
+            val deletePull = failingB.sync(creds, isActiveOpenDate = { it == date })
+            assertNotNull(deletePull.firstError)
+            assertEquals(listOf("mayPull", "claim", "release"), calls)
             assertFalse(File(dirB, "entries/2026-11-30.ink").exists())
             assertFalse(File(dirB, "entries/2026-11-30.items").exists())
             assertFalse(File(dirB, "media/2026-11-30/photo-1.webp").exists())
@@ -1782,6 +1795,15 @@ class DiaryCoreTests {
                 setLastModified(1_000L)
             }
             engineA.sync(creds)
+            // Opened while the pull downloads (closed at the start): held under the lock, never claimed.
+            guard.mayPull = false
+            guard.claim = false
+            calls.clear()
+            var checks = 0
+            val openedMidway = guardedB.sync(creds, isActiveOpenDate = { it == date && checks++ > 0 })
+            assertEquals(0, openedMidway.pulledDays)
+            assertFalse("claim" in calls)
+            assertEquals("local-b", File(dirB, "entries/2026-11-30.items").readText())
             val conflictPull = engineB.sync(creds)
             assertEquals(1, conflictPull.pulledDays)
             assertEquals("[]", File(dirB, "entries/2026-11-30.items").readText())
