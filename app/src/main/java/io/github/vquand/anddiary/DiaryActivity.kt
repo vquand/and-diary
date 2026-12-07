@@ -21,6 +21,7 @@ import java.util.Locale
 class DiaryActivity : NativeActivity() {
     private var pendingMediaCallback: ((Uri?) -> Unit)? = null
     private var pendingStoragePermissionCallback: ((Boolean) -> Unit)? = null
+    private var loading: LoadingOverlay? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // NativeActivity dlopens the library without registering it with this class loader, so
@@ -29,7 +30,21 @@ class DiaryActivity : NativeActivity() {
         runCatching { System.loadLibrary("and_diary") }
         super.onCreate(savedInstanceState)
         applySystemBars()
+        loading = LoadingOverlay(this).also { it.show() }
+        // Failsafe in case the shell never reports its first frame.
+        window.decorView.postDelayed({ finishLoading() }, 8_000L)
         CloudflareSyncManager.scheduleDebouncedSync(this, delayMs = 400L)
+    }
+
+    override fun onDestroy() {
+        loading?.dismiss()
+        loading = null
+        super.onDestroy()
+    }
+
+    private fun finishLoading() {
+        loading?.finish()
+        loading = null
     }
 
     override fun onResume() {
@@ -120,6 +135,12 @@ class DiaryActivity : NativeActivity() {
     companion object {
         private const val REQUEST_PICK_MEDIA = 4102
         private const val REQUEST_LEGACY_STORAGE = 4103
+
+        /** Rust calls this after GPUI's first frame, from the GPUI thread. */
+        @JvmStatic
+        fun onShellDrawn(activity: Activity) {
+            (activity as? DiaryActivity)?.let { diary -> diary.runOnUiThread { diary.finishLoading() } }
+        }
 
         @JvmStatic
         fun edgeToEdgeInsets(activity: Activity): IntArray {

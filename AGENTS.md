@@ -53,6 +53,7 @@ app/                        Android application module
     HanziStrokeMatcher.kt   stroke scoring
     SongPractice.kt         song plugin: LRCLIB search, stroke bank, .song.json, lane practice view
     DiaryActivity.kt        NativeActivity, document picker, system bars, settings JNI
+    LoadingScene.kt         launch overlay: tinted ink-brush art (drawable/loading_*.xml from tools/make_loading_art.py), moon as progress, until Rust calls onShellDrawn
     DiarySettings.kt        palette and toolbar preferences on the Android side
     CloudflareSync.kt       optional sync: transport, engine, sync_meta.json, token cipher
     SyncSettingsDialog.kt   Worker URL and token dialog

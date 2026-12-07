@@ -1,0 +1,4 @@
+<resources>
+    <!-- System splash on Android 12+: plain paper matching the loading scene, so nothing flashes. -->
+    <color name="splash_paper">#EDE0C8</color>
+</resources>
