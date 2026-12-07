@@ -23,22 +23,20 @@ import kotlin.math.sin
  * dialog window because NativeActivity hands the activity window's surface to Rust, so views
  * added there never draw. Rust calls [DiaryActivity.onShellDrawn], which runs [finish].
  */
-internal class LoadingOverlay(activity: Activity) {
+internal class LoadingOverlay(activity: Activity, onDismissed: () -> Unit) {
     private val scene = LoadingScene(activity, DiarySettings.palette(activity))
     private val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen).apply {
         setCancelable(false)
         setContentView(scene)
+        setOnDismissListener { onDismissed() }
         window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setWindowAnimations(0)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setDimAmount(0f)
-            // The shell underneath keeps focus and input; the scene only covers it.
-            addFlags(
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            )
+            // The shell underneath keeps focus, so Back still reaches the activity. Touches stop here,
+            // so a tap cannot open something on the calendar that is not visible yet.
+            addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
             if (Build.VERSION.SDK_INT >= 28) {
                 attributes = attributes.apply {
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -62,6 +60,9 @@ internal class LoadingOverlay(activity: Activity) {
     }
 
     fun dismiss() {
+        finishing = true
+        scene.cancelFinish()
+        scene.animate().cancel()
         if (dialog.isShowing) runCatching { dialog.dismiss() }
     }
 
@@ -105,6 +106,10 @@ internal class LoadingScene(context: android.content.Context, palette: DiaryPale
         readyProgress = idleProgress(readyAt - started)
         onFinished = done
         invalidate()
+    }
+
+    fun cancelFinish() {
+        onFinished = null
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -167,20 +172,27 @@ internal class LoadingScene(context: android.content.Context, palette: DiaryPale
         }
     }
 
-    /** Before the shell is ready the moon eases toward 60% of its path, never quite arriving. */
-    private fun idleProgress(elapsedMs: Long) = if (animate) 0.6f * (1f - exp(-elapsedMs / 1600f)) else 0.4f
+    private fun idleProgress(elapsedMs: Long) = if (animate) MoonProgress.idle(elapsedMs) else 0.4f
 
-    private fun progress(now: Long): Float {
-        if (readyAt < 0) return idleProgress(now - started)
-        val f = ((now - readyAt) / FINISH_MS).coerceIn(0f, 1f)
-        val eased = f * f * (3f - 2f * f)
-        return readyProgress + (1f - readyProgress) * eased
-    }
+    private fun progress(now: Long): Float =
+        if (readyAt < 0) idleProgress(now - started) else MoonProgress.finishing(readyProgress, now - readyAt)
 
     private companion object {
-        const val FINISH_MS = 650f
-
         fun withAlpha(color: Int, alpha: Float) =
             ((alpha.coerceIn(0f, 1f) * 255).toInt() shl 24) or (color and 0x00ffffff)
+    }
+}
+
+/** Where the moon is along its path, 0 (rising) to 1 (set). */
+internal object MoonProgress {
+    const val FINISH_MS = 650L
+
+    /** Before the shell is ready the moon eases toward 60% of its path, never quite arriving. */
+    fun idle(elapsedMs: Long): Float = 0.6f * (1f - exp(-elapsedMs / 1600f))
+
+    /** Once ready, it eases from where it was to the end of its path over [FINISH_MS]. */
+    fun finishing(from: Float, sinceReadyMs: Long): Float {
+        val f = (sinceReadyMs / FINISH_MS.toFloat()).coerceIn(0f, 1f)
+        return from + (1f - from) * f * f * (3f - 2f * f)
     }
 }

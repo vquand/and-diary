@@ -8,6 +8,8 @@
         <item name="android:navigationBarColor">#F8F3E8</item>
         <item name="android:statusBarColor">#F8F3E8</item>
         <item name="android:windowLightStatusBar">true</item>
+        <!-- The starting window before Android 12 paints this. -->
+        <item name="android:windowBackground">@color/splash_paper</item>
         <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/splash_paper</item>
         <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@android:color/transparent</item>
     </style>

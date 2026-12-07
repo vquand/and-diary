@@ -1968,4 +1968,16 @@ class DiaryCoreTests {
             server.stop(0)
         }
     }
+
+    @Test
+    fun moonIdlesShortOfItsPathThenFinishesFromWhereItWas() {
+        assertEquals(0f, MoonProgress.idle(0), 0f)
+        assertTrue(MoonProgress.idle(3_000) < 0.6f)
+        assertTrue(MoonProgress.idle(60_000) <= 0.6f)
+        val from = MoonProgress.idle(500)
+        assertEquals(from, MoonProgress.finishing(from, 0), 0f)
+        assertTrue(MoonProgress.finishing(from, MoonProgress.FINISH_MS / 2) in from..1f)
+        assertEquals(1f, MoonProgress.finishing(from, MoonProgress.FINISH_MS), 0f)
+        assertEquals(1f, MoonProgress.finishing(from, MoonProgress.FINISH_MS * 3), 0f)
+    }
 }

@@ -32,7 +32,7 @@ class DiaryActivity : NativeActivity() {
         runCatching { System.loadLibrary("and_diary") }
         super.onCreate(savedInstanceState)
         applySystemBars()
-        loading = LoadingOverlay(this).also { it.show() }
+        loading = LoadingOverlay(this) { loading = null }.also { it.show() }
         // Failsafe in case the shell never reports its first frame.
         window.decorView.postDelayed(loadingFailsafe, 8_000L)
         CloudflareSyncManager.scheduleDebouncedSync(this, delayMs = 400L)
@@ -139,6 +139,7 @@ class DiaryActivity : NativeActivity() {
     companion object {
         private const val REQUEST_PICK_MEDIA = 4102
         private const val REQUEST_LEGACY_STORAGE = 4103
+        private var appliedSplashTheme: Int? = null
 
         /** Rust calls this after GPUI's first frame, from the GPUI thread. */
         @JvmStatic
@@ -241,15 +242,16 @@ class DiaryActivity : NativeActivity() {
             activity.runOnUiThread {
                 (activity as? DiaryActivity)?.applySystemBars()
                 GpuiPlatformView.refreshAppearance()
-                // The splash follows system night mode unless told otherwise; it is remembered for the next launch.
-                if (Build.VERSION.SDK_INT >= 33) {
-                    activity.splashScreen.setSplashScreenTheme(
-                        when (DiarySettings.themeMode(activity)) {
-                            ThemeMode.AUTO -> Resources.ID_NULL
-                            ThemeMode.LIGHT -> R.style.DiaryTheme_SplashLight
-                            ThemeMode.DARK -> R.style.DiaryTheme_SplashDark
-                        },
-                    )
+                // The splash follows system night mode unless told otherwise; the system remembers
+                // the choice for the next launch, so only send it when it changes.
+                val splashTheme = when (ThemeMode.fromCode(themeCode)) {
+                    ThemeMode.AUTO -> Resources.ID_NULL
+                    ThemeMode.LIGHT -> R.style.DiaryTheme_SplashLight
+                    ThemeMode.DARK -> R.style.DiaryTheme_SplashDark
+                }
+                if (Build.VERSION.SDK_INT >= 33 && splashTheme != appliedSplashTheme) {
+                    activity.splashScreen.setSplashScreenTheme(splashTheme)
+                    appliedSplashTheme = splashTheme
                 }
             }
         }
