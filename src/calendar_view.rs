@@ -174,16 +174,7 @@ fn month_grid(
                             .text_size(px(30.))
                             .child(month.format("%B").to_string()),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.accent))
-                            .border_1()
-                            .border_color(rgb(palette.accent).opacity(0.55))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .child(month.format("%Y").to_string()),
-                    ),
+                    .child(year_post(month.year(), palette)),
             )
             .child(weekdays)
             .child(
@@ -342,6 +333,71 @@ fn ink_grid(weeks: usize, color: u32) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
+}
+
+/// The year as a red-lacquer pillar of an old Chinese or Japanese house: an upturned eave cap and
+/// bracket on top, the digits written down the shaft, a stone plinth below.
+fn year_post(year: i32, palette: Palette) -> impl IntoElement {
+    let frame = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let at = |x, y| bounds.origin + point(bounds.size.width * x, bounds.size.height * y);
+            let mut paint = |points: &[(f32, f32)], curves: &[(usize, (f32, f32))], color: gpui::Rgba| {
+                let mut path = PathBuilder::fill();
+                path.move_to(at(points[0].0, points[0].1));
+                for (i, &(x, y)) in points.iter().enumerate().skip(1) {
+                    match curves.iter().find(|(at_index, _)| *at_index == i) {
+                        Some((_, (cx, cy))) => path.curve_to(at(x, y), at(*cx, *cy)),
+                        None => path.line_to(at(x, y)),
+                    }
+                }
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            };
+            // Dark lacquer for the beam and bracket in both themes; the text colour turns pale in dark mode.
+            let lacquer = rgb(palette.accent);
+            let ink = gpui::Rgba { r: lacquer.r * 0.35, g: lacquer.g * 0.3, b: lacquer.b * 0.3, a: 1. };
+            // Eave beam: a flat ridge whose tips sweep up, then the bracket block it rests on.
+            paint(
+                &[(0., 0.), (0.2, 0.06), (0.8, 0.06), (1., 0.), (0.88, 0.12), (0.12, 0.12)],
+                &[(1, (0.08, 0.06)), (3, (0.92, 0.06))],
+                ink,
+            );
+            paint(&[(0.27, 0.12), (0.73, 0.12), (0.68, 0.19), (0.32, 0.19)], &[], ink.opacity(0.9));
+            // Lacquered shaft, darker along its edges where it rounds away.
+            paint(&[(0.24, 0.19), (0.76, 0.19), (0.76, 0.89), (0.24, 0.89)], &[], lacquer);
+            paint(&[(0.24, 0.19), (0.31, 0.19), (0.31, 0.89), (0.24, 0.89)], &[], ink.opacity(0.22));
+            paint(&[(0.69, 0.19), (0.76, 0.19), (0.76, 0.89), (0.69, 0.89)], &[], ink.opacity(0.22));
+            // Stone plinth, wider at the foot.
+            paint(&[(0.2, 0.89), (0.8, 0.89), (0.9, 1.), (0.1, 1.)], &[], rgb(palette.muted));
+        },
+    )
+    .absolute()
+    .inset_0();
+    let digits = year.to_string().chars().map(|digit| div().child(digit.to_string())).collect::<Vec<_>>();
+    div()
+        .relative()
+        .w(px(30.))
+        .h(px(60.))
+        .child(frame)
+        .child(
+            div()
+                .absolute()
+                .top(px(12.))
+                .left_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .font_family("Noto Serif")
+                .text_size(px(10.))
+                .line_height(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(palette.paper))
+                .children(digits),
+        )
 }
 
 pub fn brush_rule(color: u32) -> impl IntoElement + gpui::Styled {
