@@ -94,6 +94,9 @@ struct Diary {
 
 impl Diary {
     fn new(files: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Kotlin's loading scene covers the empty native surface until GPUI has drawn once.
+        // Next-frame callbacks run before that frame draws, so wait one more to be past the first present.
+        window.on_next_frame(|window, _| window.on_next_frame(|_, _| notify_shell_drawn()));
         cx.observe_window_activation(window, |diary, window, _| {
             if !window.is_window_active() {
                 diary.finish_header_scrub(true);
@@ -974,6 +977,10 @@ fn notify_pin_written(date: NaiveDate, pin_code: i32) {
         JValue::Int(date.day() as i32),
         JValue::Int(pin_code)
     );
+}
+
+fn notify_shell_drawn() {
+    call_activity_void!("onShellDrawn", "(Landroid/app/Activity;)V");
 }
 
 fn notify_settings_written() {

@@ -6,8 +6,8 @@ use crate::{
 };
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    AnyElement, App, Div, FontWeight, HitboxBehavior, LongPressEvent, PathBuilder, Pixels,
-    ScrollStrategy, TouchPhase, UniformListScrollHandle, Window, canvas, div, linear_color_stop,
+    AnyElement, App, Bounds, Div, FontWeight, HitboxBehavior, LongPressEvent, PathBuilder, Pixels,
+    ScrollStrategy, TouchPhase, UniformListScrollHandle, Window, canvas, div, fill, linear_color_stop,
     linear_gradient, point, prelude::*, px, rgb, rgba, uniform_list,
 };
 use std::{
@@ -174,16 +174,7 @@ fn month_grid(
                             .text_size(px(30.))
                             .child(month.format("%B").to_string()),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.accent))
-                            .border_1()
-                            .border_color(rgb(palette.accent).opacity(0.55))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .child(month.format("%Y").to_string()),
-                    ),
+                    .child(year_post(month.year(), palette)),
             )
             .child(weekdays)
             .child(
@@ -342,6 +333,68 @@ fn ink_grid(weeks: usize, color: u32) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
+}
+
+/// The year on a red-lacquer beam of an old Chinese or Japanese house: an eave with upturned tips on
+/// top, brackets under it, and dark beam ends either side of the board the digits are written on.
+fn year_post(year: i32, palette: Palette) -> impl IntoElement {
+    let frame = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let at = |x, y| bounds.origin + point(bounds.size.width * x, bounds.size.height * y);
+            // Weathered wood for the eave, brackets and beam ends; muted keeps contrast in both themes.
+            let lacquer = rgb(palette.accent);
+            let ink = rgb(palette.muted);
+            // Eave: a flat ridge whose tips sweep up.
+            let mut eave = PathBuilder::fill();
+            eave.move_to(at(0., 0.));
+            eave.curve_to(at(0.12, 0.14), at(0.04, 0.14));
+            eave.line_to(at(0.88, 0.14));
+            eave.curve_to(at(1., 0.), at(0.96, 0.14));
+            eave.line_to(at(0.94, 0.26));
+            eave.line_to(at(0.06, 0.26));
+            eave.close();
+            if let Ok(path) = eave.build() {
+                window.paint_path(path, ink);
+            }
+            let mut rect = |x0: f32, y0: f32, x1: f32, y1: f32, color: gpui::Rgba| {
+                window.paint_quad(fill(Bounds::from_corners(at(x0, y0), at(x1, y1)), color));
+            };
+            for x in [0.14, 0.76] {
+                rect(x, 0.26, x + 0.1, 0.36, ink.opacity(0.9));
+            }
+            // The board, shaded where it rounds away top and bottom.
+            let shade = rgb(0x000000).opacity(0.2);
+            rect(0.08, 0.36, 0.92, 0.94, lacquer);
+            rect(0.08, 0.36, 0.92, 0.43, shade);
+            rect(0.08, 0.87, 0.92, 0.94, shade);
+            for x in [0.02, 0.92] {
+                rect(x, 0.4, x + 0.06, 0.9, ink);
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    div()
+        .relative()
+        .w(px(72.))
+        .h(px(36.))
+        .child(frame)
+        .child(
+            div()
+                .absolute()
+                .top(px(14.))
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .font_family("Noto Serif")
+                .text_size(px(14.))
+                .line_height(px(17.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(palette.paper))
+                .child(year.to_string()),
+        )
 }
 
 pub fn brush_rule(color: u32) -> impl IntoElement + gpui::Styled {

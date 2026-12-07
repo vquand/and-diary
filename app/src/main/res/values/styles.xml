@@ -1,12 +1,35 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="DiaryTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">#984631</item>
         <item name="android:colorControlNormal">#736C60</item>
         <item name="android:textColorPrimary">@color/diary_text</item>
         <item name="android:colorBackground">#F8F3E8</item>
         <item name="android:colorButtonNormal">#EEE5D5</item>
-        <item name="android:navigationBarColor">#F8F3E8</item>
-        <item name="android:statusBarColor">#F8F3E8</item>
+        <!-- The starting window's bars match the splash; applySystemBars takes over in onCreate. -->
+        <item name="android:navigationBarColor">@color/splash_paper</item>
+        <item name="android:statusBarColor">@color/splash_paper</item>
+        <item name="android:windowLightStatusBar">@bool/splash_light_bars</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">@bool/splash_light_bars</item>
+        <!-- The starting window before Android 12 paints this. -->
+        <item name="android:windowBackground">@color/splash_paper</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/splash_paper</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@android:color/transparent</item>
+    </style>
+    <!-- Applied with setSplashScreenTheme when the app theme is forced, so the splash matches the scene. -->
+    <style name="DiaryTheme.SplashLight">
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/loading_sepia</item>
+        <item name="android:windowBackground">@color/loading_sepia</item>
+        <item name="android:statusBarColor">@color/loading_sepia</item>
+        <item name="android:navigationBarColor">@color/loading_sepia</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
+    </style>
+    <style name="DiaryTheme.SplashDark">
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/loading_gray</item>
+        <item name="android:windowBackground">@color/loading_gray</item>
+        <item name="android:statusBarColor">@color/loading_gray</item>
+        <item name="android:navigationBarColor">@color/loading_gray</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
     </style>
 </resources>

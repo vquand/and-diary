@@ -6,6 +6,7 @@ import android.app.NativeActivity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +22,8 @@ import java.util.Locale
 class DiaryActivity : NativeActivity() {
     private var pendingMediaCallback: ((Uri?) -> Unit)? = null
     private var pendingStoragePermissionCallback: ((Boolean) -> Unit)? = null
+    private var loading: LoadingOverlay? = null
+    private val loadingFailsafe = Runnable { finishLoading() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // NativeActivity dlopens the library without registering it with this class loader, so
@@ -29,7 +32,23 @@ class DiaryActivity : NativeActivity() {
         runCatching { System.loadLibrary("and_diary") }
         super.onCreate(savedInstanceState)
         applySystemBars()
+        loading = LoadingOverlay(this) { loading = null }.also { it.show() }
+        // Failsafe in case the shell never reports its first frame.
+        window.decorView.postDelayed(loadingFailsafe, 8_000L)
         CloudflareSyncManager.scheduleDebouncedSync(this, delayMs = 400L)
+    }
+
+    override fun onDestroy() {
+        window.decorView.removeCallbacks(loadingFailsafe)
+        // Still set while the moon finishes and the scene fades, so a back press then cannot leak it.
+        loading?.dismiss()
+        loading = null
+        super.onDestroy()
+    }
+
+    private fun finishLoading() {
+        window.decorView.removeCallbacks(loadingFailsafe)
+        loading?.finish()
     }
 
     override fun onResume() {
@@ -57,13 +76,16 @@ class DiaryActivity : NativeActivity() {
                 lightBars,
             )
         } else {
+            // The theme may have set light navigation icons from system night mode; follow the app's theme.
+            @Suppress("DEPRECATION")
+            val lightBars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             @Suppress("DEPRECATION")
             val flags = window.decorView.systemUiVisibility
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = if (palette.isDark) {
-                flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                flags and lightBars.inv()
             } else {
-                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                flags or lightBars
             }
         }
     }
@@ -120,6 +142,13 @@ class DiaryActivity : NativeActivity() {
     companion object {
         private const val REQUEST_PICK_MEDIA = 4102
         private const val REQUEST_LEGACY_STORAGE = 4103
+        private var appliedSplashTheme: Int? = null
+
+        /** Rust calls this after GPUI's first frame, from the GPUI thread. */
+        @JvmStatic
+        fun onShellDrawn(activity: Activity) {
+            (activity as? DiaryActivity)?.let { diary -> diary.runOnUiThread { diary.finishLoading() } }
+        }
 
         @JvmStatic
         fun edgeToEdgeInsets(activity: Activity): IntArray {
@@ -216,6 +245,17 @@ class DiaryActivity : NativeActivity() {
             activity.runOnUiThread {
                 (activity as? DiaryActivity)?.applySystemBars()
                 GpuiPlatformView.refreshAppearance()
+                // The splash follows system night mode unless told otherwise; the system remembers
+                // the choice for the next launch, so only send it when it changes.
+                val splashTheme = when (ThemeMode.fromCode(themeCode)) {
+                    ThemeMode.AUTO -> Resources.ID_NULL
+                    ThemeMode.LIGHT -> R.style.DiaryTheme_SplashLight
+                    ThemeMode.DARK -> R.style.DiaryTheme_SplashDark
+                }
+                if (Build.VERSION.SDK_INT >= 33 && splashTheme != appliedSplashTheme) {
+                    activity.splashScreen.setSplashScreenTheme(splashTheme)
+                    appliedSplashTheme = splashTheme
+                }
             }
         }
     }
