@@ -22,6 +22,9 @@ internal class MediaPlayback(
     var playingAudioId: String? = null
         private set
 
+    /** Audio playing or a video dialog showing: their files must stay put. */
+    val isActive: Boolean get() = playingAudioId != null || videoDialog?.isShowing == true
+
     fun playVideo(label: String, file: File) {
         stopAudio()
         if (!file.exists()) {

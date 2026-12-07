@@ -23,9 +23,11 @@ import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -722,10 +724,34 @@ internal data class SyncOutcome(
         get() = pulledDays > 0 || pulledPins > 0 || pulledSettings
 }
 
+/**
+ * Lets sync replace the day whose page is open, while that page holds nothing that is not on disk.
+ * Without one, an open day is only pulled after its page closes.
+ */
+internal interface OpenDayGuard {
+    /** Cheap check before downloading: could the open page take a pulled version now? */
+    fun mayPull(date: LocalDate): Boolean
+
+    /** Right before the write: true if the page is still untouched, and it now ignores input until [release]. */
+    fun claim(date: LocalDate): Boolean
+
+    /** After a claimed write, or a pull that failed after the claim: the page reloads from disk. */
+    fun release(date: LocalDate)
+
+    companion object {
+        val NONE = object : OpenDayGuard {
+            override fun mayPull(date: LocalDate) = false
+            override fun claim(date: LocalDate) = false
+            override fun release(date: LocalDate) = Unit
+        }
+    }
+}
+
 internal class CloudflareSyncEngine(
     private val filesDir: File,
     private val transport: SyncTransport = HttpSyncTransport,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val openDay: OpenDayGuard = OpenDayGuard.NONE,
     /** Called after a pulled day is written to disk, so an attached sheet can reload it. */
     private val onDayApplied: (LocalDate) -> Unit = {},
 ) {
@@ -1080,7 +1106,9 @@ internal class CloudflareSyncEngine(
         remote: RemoteDay,
         isActiveOpenDate: (LocalDate) -> Boolean,
     ): Boolean {
-        if (isActiveOpenDate(date)) return false
+        // An open day is pulled only through the guard, which freezes its page around the write.
+        val openAtStart = isActiveOpenDate(date)
+        if (openAtStart && !openDay.mayPull(date)) return false
         val dateStr = date.toString()
         val inkFile = File(entriesDir, "$dateStr.ink")
         val itemsFile = File(entriesDir, "$dateStr.items")
@@ -1088,26 +1116,32 @@ internal class CloudflareSyncEngine(
         val state = DayState.of(date)
 
         if (remote.deleted || (remote.inkR2Key == null && remote.itemsJson.isNullOrEmpty())) {
-            state.lock.withLock {
-                if (isActiveOpenDate(date)) return false
-                backupIfLocallyChanged(date, inkFile, itemsFile, dayMediaDir)
-                if (inkFile.exists()) inkFile.delete()
-                if (itemsFile.exists()) itemsFile.delete()
-                if (dayMediaDir.isDirectory) dayMediaDir.deleteRecursively()
-                state.clearGen.incrementAndGet()
-                state.diskRev.incrementAndGet()
+            if (openAtStart && !openDay.claim(date)) return false
+            try {
+                state.lock.withLock {
+                    // A day opened while we worked is held; one open from the start was claimed above.
+                    if (!openAtStart && isActiveOpenDate(date)) return false
+                    backupIfLocallyChanged(date, inkFile, itemsFile, dayMediaDir)
+                    if (inkFile.exists()) inkFile.delete()
+                    if (itemsFile.exists()) itemsFile.delete()
+                    if (dayMediaDir.isDirectory) dayMediaDir.deleteRecursively()
+                    state.clearGen.incrementAndGet()
+                    state.diskRev.incrementAndGet()
+                }
+                metaStore.update(durable = false) { snap ->
+                    snap.days[dateStr] = LocalDayMeta(
+                        updatedAt = remote.updatedAt,
+                        dirty = false,
+                        deleted = true,
+                        baseUpdatedAt = remote.updatedAt,
+                    )
+                    snap.media.keys.removeAll { it.startsWith("$dateStr/") }
+                }
+                onDayApplied(date)
+                return true
+            } finally {
+                if (openAtStart) openDay.release(date)
             }
-            metaStore.update(durable = false) { snap ->
-                snap.days[dateStr] = LocalDayMeta(
-                    updatedAt = remote.updatedAt,
-                    dirty = false,
-                    deleted = true,
-                    baseUpdatedAt = remote.updatedAt,
-                )
-                snap.media.keys.removeAll { it.startsWith("$dateStr/") }
-            }
-            onDayApplied(date)
-            return true
         }
 
         // Unknown item kinds (a newer app version) throw here, before anything is downloaded or deleted.
@@ -1125,6 +1159,7 @@ internal class CloudflareSyncEngine(
             null
         }
 
+        var claimed = false
         try {
             // Download referenced media before committing .items so the page renders cleanly.
             // Network or checksum errors throw; a 404 means the uploader never sent it (over the size limit).
@@ -1155,9 +1190,13 @@ internal class CloudflareSyncEngine(
             val appliedInkHash: String?
             val appliedItemsHash: String?
             val fingerprint: String
+            if (openAtStart) {
+                if (!openDay.claim(date)) return false
+                claimed = true
+            }
             state.lock.withLock {
                 // Re-checked under the lock: the user may have opened the day while we downloaded.
-                if (isActiveOpenDate(date)) return false
+                if (!openAtStart && isActiveOpenDate(date)) return false
                 backupIfLocallyChanged(date, inkFile, itemsFile, dayMediaDir)
                 if (remote.inkR2Key == null) {
                     if (inkFile.exists()) inkFile.delete()
@@ -1211,6 +1250,7 @@ internal class CloudflareSyncEngine(
             return true
         } finally {
             inkTmp?.delete()
+            if (claimed) openDay.release(date)
         }
     }
 
@@ -1624,6 +1664,37 @@ internal object CloudflareSyncManager {
     private var pendingDebounce: ScheduledFuture<*>? = null
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
+    /** The open page answers on the main thread, where touches arrive, so no touch slips between check and write. */
+    private val openDayGuard = object : OpenDayGuard {
+        override fun mayPull(date: LocalDate) = onMain { InkSheet.DiskEvents.mayReplaceOpenDay(date) }
+        override fun claim(date: LocalDate) = onMain { InkSheet.DiskEvents.claimOpenDay(date) }
+        override fun release(date: LocalDate) {
+            mainHandler.post { InkSheet.DiskEvents.releaseOpenDay(date) }
+        }
+    }
+
+    /** Runs [block] on the main thread and returns its answer, or false if it has not started within 2 s. */
+    private fun onMain(block: () -> Boolean): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val started = AtomicBoolean(false)
+        val done = CountDownLatch(1)
+        var result = false
+        val posted = mainHandler.post {
+            if (started.compareAndSet(false, true)) {
+                try {
+                    result = block()
+                } finally {
+                    done.countDown()
+                }
+            }
+        }
+        if (!posted) return false
+        // A late block must not freeze the page after we gave up, so it only runs if it starts in time.
+        if (!done.await(2, TimeUnit.SECONDS) && started.compareAndSet(false, true)) return false
+        done.await()
+        return result
+    }
+
     fun setActiveOpenDate(date: LocalDate?) {
         activeOpenDate = date
     }
@@ -1722,6 +1793,7 @@ internal object CloudflareSyncManager {
             val outcome = CloudflareSyncEngine(
                 filesDir = appContext.filesDir,
                 onDayApplied = { date -> mainHandler.post { InkSheet.DiskEvents.dayChanged(date) } },
+                openDay = openDayGuard,
             ).sync(
                 credentials = creds,
                 isActiveOpenDate = { date -> activeOpenDate == date },
