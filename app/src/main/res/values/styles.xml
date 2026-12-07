@@ -18,8 +18,18 @@
     <!-- Applied with setSplashScreenTheme when the app theme is forced, so the splash matches the scene. -->
     <style name="DiaryTheme.SplashLight">
         <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/loading_sepia</item>
+        <item name="android:windowBackground">@color/loading_sepia</item>
+        <item name="android:statusBarColor">@color/loading_sepia</item>
+        <item name="android:navigationBarColor">@color/loading_sepia</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
     </style>
     <style name="DiaryTheme.SplashDark">
         <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/loading_gray</item>
+        <item name="android:windowBackground">@color/loading_gray</item>
+        <item name="android:statusBarColor">@color/loading_gray</item>
+        <item name="android:navigationBarColor">@color/loading_gray</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
     </style>
 </resources>

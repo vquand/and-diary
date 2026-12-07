@@ -76,13 +76,16 @@ class DiaryActivity : NativeActivity() {
                 lightBars,
             )
         } else {
+            // The theme may have set light navigation icons from system night mode; follow the app's theme.
+            @Suppress("DEPRECATION")
+            val lightBars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             @Suppress("DEPRECATION")
             val flags = window.decorView.systemUiVisibility
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = if (palette.isDark) {
-                flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                flags and lightBars.inv()
             } else {
-                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                flags or lightBars
             }
         }
     }
