@@ -11,4 +11,11 @@
         <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/splash_paper</item>
         <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@android:color/transparent</item>
     </style>
+    <!-- Applied with setSplashScreenTheme when the app theme is forced, so the splash matches the scene. -->
+    <style name="DiaryTheme.SplashLight">
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/loading_sepia</item>
+    </style>
+    <style name="DiaryTheme.SplashDark">
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/loading_gray</item>
+    </style>
 </resources>

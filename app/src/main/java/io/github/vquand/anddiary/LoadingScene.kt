@@ -77,7 +77,7 @@ internal class LoadingOverlay(activity: Activity) {
  * white ink on gray.
  */
 internal class LoadingScene(context: android.content.Context, palette: DiaryPalette) : View(context) {
-    private val background = if (palette.isDark) 0xff4a4743.toInt() else 0xffede0c8.toInt()
+    private val background = context.getColor(if (palette.isDark) R.color.loading_gray else R.color.loading_sepia)
     private val ink = if (palette.isDark) 0xfff4f1ea.toInt() else 0xff1a1713.toInt()
     private val started = SystemClock.uptimeMillis()
 

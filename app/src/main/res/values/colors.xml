@@ -1,4 +1,7 @@
 <resources>
+    <!-- Loading scene paper: sepia under black ink, gray under white ink. -->
+    <color name="loading_sepia">#EDE0C8</color>
+    <color name="loading_gray">#4A4743</color>
     <!-- System splash on Android 12+: plain paper matching the loading scene, so nothing flashes. -->
-    <color name="splash_paper">#EDE0C8</color>
+    <color name="splash_paper">@color/loading_sepia</color>
 </resources>

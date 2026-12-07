@@ -6,6 +6,7 @@ import android.app.NativeActivity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -240,6 +241,16 @@ class DiaryActivity : NativeActivity() {
             activity.runOnUiThread {
                 (activity as? DiaryActivity)?.applySystemBars()
                 GpuiPlatformView.refreshAppearance()
+                // The splash follows system night mode unless told otherwise; it is remembered for the next launch.
+                if (Build.VERSION.SDK_INT >= 33) {
+                    activity.splashScreen.setSplashScreenTheme(
+                        when (DiarySettings.themeMode(activity)) {
+                            ThemeMode.AUTO -> Resources.ID_NULL
+                            ThemeMode.LIGHT -> R.style.DiaryTheme_SplashLight
+                            ThemeMode.DARK -> R.style.DiaryTheme_SplashDark
+                        },
+                    )
+                }
             }
         }
     }
