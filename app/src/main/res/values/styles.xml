@@ -5,9 +5,11 @@
         <item name="android:textColorPrimary">@color/diary_text</item>
         <item name="android:colorBackground">#F8F3E8</item>
         <item name="android:colorButtonNormal">#EEE5D5</item>
-        <item name="android:navigationBarColor">#F8F3E8</item>
-        <item name="android:statusBarColor">#F8F3E8</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <!-- The starting window's bars match the splash; applySystemBars takes over in onCreate. -->
+        <item name="android:navigationBarColor">@color/splash_paper</item>
+        <item name="android:statusBarColor">@color/splash_paper</item>
+        <item name="android:windowLightStatusBar">@bool/splash_light_bars</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">@bool/splash_light_bars</item>
         <!-- The starting window before Android 12 paints this. -->
         <item name="android:windowBackground">@color/splash_paper</item>
         <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/splash_paper</item>

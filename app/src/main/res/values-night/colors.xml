@@ -1,3 +1,4 @@
 <resources>
     <color name="splash_paper">@color/loading_gray</color>
+    <bool name="splash_light_bars">false</bool>
 </resources>

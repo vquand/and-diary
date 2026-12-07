@@ -6,8 +6,8 @@ use crate::{
 };
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    AnyElement, App, Div, FontWeight, HitboxBehavior, LongPressEvent, PathBuilder, Pixels,
-    ScrollStrategy, TouchPhase, UniformListScrollHandle, Window, canvas, div, linear_color_stop,
+    AnyElement, App, Bounds, Div, FontWeight, HitboxBehavior, LongPressEvent, PathBuilder, Pixels,
+    ScrollStrategy, TouchPhase, UniformListScrollHandle, Window, canvas, div, fill, linear_color_stop,
     linear_gradient, point, prelude::*, px, rgb, rgba, uniform_list,
 };
 use std::{
@@ -342,39 +342,34 @@ fn year_post(year: i32, palette: Palette) -> impl IntoElement {
         |_, _, _| (),
         move |bounds, _, window, _| {
             let at = |x, y| bounds.origin + point(bounds.size.width * x, bounds.size.height * y);
-            let mut paint = |points: &[(f32, f32)], curves: &[(usize, (f32, f32))], color: gpui::Rgba| {
-                let mut path = PathBuilder::fill();
-                path.move_to(at(points[0].0, points[0].1));
-                for (i, &(x, y)) in points.iter().enumerate().skip(1) {
-                    match curves.iter().find(|(at_index, _)| *at_index == i) {
-                        Some((_, (cx, cy))) => path.curve_to(at(x, y), at(*cx, *cy)),
-                        None => path.line_to(at(x, y)),
-                    }
-                }
-                path.close();
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            };
             // Weathered wood for the eave, brackets and beam ends; muted keeps contrast in both themes.
             let lacquer = rgb(palette.accent);
             let ink = rgb(palette.muted);
-            let rect = |x0: f32, y0: f32, x1: f32, y1: f32| [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
             // Eave: a flat ridge whose tips sweep up.
-            paint(
-                &[(0., 0.), (0.12, 0.14), (0.88, 0.14), (1., 0.), (0.94, 0.26), (0.06, 0.26)],
-                &[(1, (0.04, 0.14)), (3, (0.96, 0.14))],
-                ink,
-            );
+            let mut eave = PathBuilder::fill();
+            eave.move_to(at(0., 0.));
+            eave.curve_to(at(0.12, 0.14), at(0.04, 0.14));
+            eave.line_to(at(0.88, 0.14));
+            eave.curve_to(at(1., 0.), at(0.96, 0.14));
+            eave.line_to(at(0.94, 0.26));
+            eave.line_to(at(0.06, 0.26));
+            eave.close();
+            if let Ok(path) = eave.build() {
+                window.paint_path(path, ink);
+            }
+            let mut rect = |x0: f32, y0: f32, x1: f32, y1: f32, color: gpui::Rgba| {
+                window.paint_quad(fill(Bounds::from_corners(at(x0, y0), at(x1, y1)), color));
+            };
             for x in [0.14, 0.76] {
-                paint(&rect(x, 0.26, x + 0.1, 0.36), &[], ink.opacity(0.9));
+                rect(x, 0.26, x + 0.1, 0.36, ink.opacity(0.9));
             }
             // The board, shaded where it rounds away top and bottom.
-            paint(&rect(0.08, 0.36, 0.92, 0.94), &[], lacquer);
-            paint(&rect(0.08, 0.36, 0.92, 0.43), &[], ink.opacity(0.3));
-            paint(&rect(0.08, 0.87, 0.92, 0.94), &[], ink.opacity(0.3));
+            let shade = rgb(0x000000).opacity(0.2);
+            rect(0.08, 0.36, 0.92, 0.94, lacquer);
+            rect(0.08, 0.36, 0.92, 0.43, shade);
+            rect(0.08, 0.87, 0.92, 0.94, shade);
             for x in [0.02, 0.92] {
-                paint(&rect(x, 0.4, x + 0.06, 0.9), &[], ink);
+                rect(x, 0.4, x + 0.06, 0.9, ink);
             }
         },
     )
