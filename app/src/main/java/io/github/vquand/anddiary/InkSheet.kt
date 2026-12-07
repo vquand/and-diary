@@ -612,6 +612,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         baseRef: String?,
     ) {
         songDialog?.dismiss()
+        CloudflareSyncManager.setOpenDayClean(targetDate, clean = false)
         var exists = baseRef != null
         var shown: Dialog? = null
         shown = SongPracticeDialog.show(
@@ -1698,7 +1699,10 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                                 updateHistoryButtons()
                                 invalidate()
                                 // Fresh from disk, so sync may replace this day and reload it until it is touched.
-                                if (pendingBackgroundCommits.isEmpty()) {
+                                // Not while a stroke or a practice dialog may still save into the old version.
+                                val settled = pendingBackgroundCommits.isEmpty() && songDialog == null && hanziDialog == null &&
+                                    finishing.values.none { it.entry.date == capturedEntry.date }
+                                if (settled) {
                                     CloudflareSyncManager.setOpenDayClean(capturedEntry.date, clean = true)
                                 }
                                 drainPendingBackgroundCommits()
@@ -2624,6 +2628,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         @SuppressLint("ClickableViewAccessibility") // Ink uses pointer positions and has no click action.
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (!readable || isSwitchingDate) return false
+            // Any touch may start an edit (a stroke, a lasso, a practice dialog), so sync stops replacing
+            // this day under the page until it is closed.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) CloudflareSyncManager.setOpenDayClean(entry.date, clean = false)
             palmGuard.track(event)
             val index = event.actionIndex
             when (event.actionMasked) {
@@ -2703,8 +2710,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     val shouldWashi = onSheet && !shouldErase && activeTool == DiaryTool.WASHI_TAPE && (stylus || fingerAllowed)
                     val shouldDraw = onSheet && !shouldErase && !shouldWashi && activeTool != DiaryTool.SELECT && (stylus || fingerAllowed)
 
-                    // A stroke has begun: sync must not replace the day under it until it is saved.
-                    if (shouldErase || shouldWashi || shouldDraw) CloudflareSyncManager.setOpenDayClean(entry.date, clean = false)
                     if (drawing == null && erasing == null && washiPulling == null && shouldErase) {
                         pendingHistoryAction = null
                         cancelGesture()
