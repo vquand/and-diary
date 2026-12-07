@@ -22,6 +22,7 @@ class DiaryActivity : NativeActivity() {
     private var pendingMediaCallback: ((Uri?) -> Unit)? = null
     private var pendingStoragePermissionCallback: ((Boolean) -> Unit)? = null
     private var loading: LoadingOverlay? = null
+    private val loadingFailsafe = Runnable { finishLoading() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // NativeActivity dlopens the library without registering it with this class loader, so
@@ -32,19 +33,21 @@ class DiaryActivity : NativeActivity() {
         applySystemBars()
         loading = LoadingOverlay(this).also { it.show() }
         // Failsafe in case the shell never reports its first frame.
-        window.decorView.postDelayed({ finishLoading() }, 8_000L)
+        window.decorView.postDelayed(loadingFailsafe, 8_000L)
         CloudflareSyncManager.scheduleDebouncedSync(this, delayMs = 400L)
     }
 
     override fun onDestroy() {
+        window.decorView.removeCallbacks(loadingFailsafe)
+        // Still set while the moon finishes and the scene fades, so a back press then cannot leak it.
         loading?.dismiss()
         loading = null
         super.onDestroy()
     }
 
     private fun finishLoading() {
+        window.decorView.removeCallbacks(loadingFailsafe)
         loading?.finish()
-        loading = null
     }
 
     override fun onResume() {
