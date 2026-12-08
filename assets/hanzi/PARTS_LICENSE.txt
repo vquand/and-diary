@@ -1,0 +1,22 @@
+parts.txt.gz is built by tools/import_hanzi_parts.py from:
+
+1. dictionary.txt of Make Me a Hanzi (https://github.com/skishore/makemeahanzi): decomposition, stroke
+   matches, sound/meaning roles and hints. Arphic Public License; see STROKES_LICENSE.txt.
+2. English Wiktionary "Glyph origin" sections (https://en.wiktionary.org), from the wiktextract extract at
+   https://kaikki.org and, for pages it leaves out, from Wiktionary's rendered pages (tools/fetch_wiktionary_glyphs.py).
+   Creative Commons Attribution-ShareAlike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
+   The Vietnamese texts in parts.txt.gz are machine translations of them (tools/translate_hanzi_texts.py, cached in
+   tools/data/hanzi_vi.jsonl.gz), shared under the same license.
+3. Vietnamese radical names and meanings from the Vietnamese Wikipedia article "Bộ thủ Khang Hi"
+   (https://vi.wikipedia.org/wiki/Bộ_thủ_Khang_Hi). Creative Commons Attribution-ShareAlike 4.0.
+4. CVDICT by Phong Phan (https://github.com/ph0ngp/CVDICT): Vietnamese meanings of components and
+   simplified/traditional pairs. Creative Commons Attribution-ShareAlike 4.0.
+5. Unicode CJKRadicals.txt and UnicodeData.txt (Kangxi radical numbers and English names), Unicode License v3;
+   see INFO_LICENSE.txt.
+
+parts.txt.gz as a whole is shared under Creative Commons Attribution-ShareAlike 4.0, with the Make Me a Hanzi
+data it contains also under the Arphic Public License.
+
+rare_han.ttf is a subset of the Jigmo fonts (https://kamichikoichi.github.io/jigmo/, glyphs from GlyphWiki),
+CC0 1.0 Universal (public domain dedication), cut by tools/subset_hanzi_font.py with the rare characters
+parts.txt.gz quotes.

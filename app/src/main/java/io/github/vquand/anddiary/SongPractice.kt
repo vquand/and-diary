@@ -416,6 +416,7 @@ internal object SongPracticeDialog {
             pinyin: List<List<String?>>,
             info: Map<String, HanziInfo>,
             outlines: Map<String, List<android.graphics.Path>>,
+            parts: Map<String, HanziParts>,
             decoded: List<StrokeInputBatch>,
         ) {
             val status = text(13f, palette.muted)
@@ -436,6 +437,7 @@ internal object SongPracticeDialog {
                     onDismiss = {},
                     practice = false,
                     outlines = outlines[char],
+                    parts = parts[char],
                 )
             }
             val view = SongPracticeView(context, doc, decoded, strokes, pinyin, outlines, brushFamily, brushColor, palette, status::setText, showInfo) {
@@ -472,6 +474,7 @@ internal object SongPracticeDialog {
                 val pinyin = doc.lines.map { HanziPinyin.annotate(it, dict) }
                 val info = runCatching { HanziInfo.load(context, chars) }.getOrDefault(emptyMap())
                 val outlines = runCatching { HanziOutlines.load(context, chars) }.getOrDefault(emptyMap())
+                val parts = runCatching { HanziParts.load(context, chars) }.getOrDefault(emptyMap())
                 // Decoding thousands of saved strokes stays off the UI thread.
                 val decoded = runCatching { doc.ink.map { StrokeInputBatch.decode(it.inputs) } }.getOrNull()
                 main.post {
@@ -485,7 +488,7 @@ internal object SongPracticeDialog {
                         return@post
                     }
                     if (saveNow) onSave(doc.copy())
-                    showPractice(doc, strokes, pinyin, info, outlines, decoded)
+                    showPractice(doc, strokes, pinyin, info, outlines, parts, decoded)
                 }
             }
         }

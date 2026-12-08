@@ -569,6 +569,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             val chars = setOf(listed.char)
             val outlines = runCatching { HanziOutlines.load(context, chars)[listed.char] }.getOrNull()
             val medians = runCatching { HanziStrokeBank.load(context, chars)[listed.char] }.getOrNull()
+            val parts = runCatching { HanziParts.load(context, chars)[listed.char] }.getOrNull()
             val paired = outlines != null && medians != null && outlines.size == medians.size
             mainHandler.post {
                 // A later tap wins, whichever load finishes last.
@@ -585,6 +586,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         updateToolbar()
                     },
                     outlines = if (paired) outlines else null,
+                    parts = parts,
                 )
                 hanziDialog = shown
                 updateToolbar()
