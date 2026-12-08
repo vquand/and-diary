@@ -1581,6 +1581,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private var pendingDeselectPointerId: Int? = null
         private var offset = 0f
         private var sheetHeight = 0f
+        // Above init: startLoad (run from init) reaches contentExtent through maxOffset.
+        private var extentStrokes: List<Stroke>? = null
+        private var extentItems: List<PaperItem>? = null
+        private var extentWidth = -1
+        private var extentHeight = -1
+        private val extent = FloatArray(2)
         private val viewConfig = ViewConfiguration.get(context)
         private val minFlingVelocity = viewConfig.scaledMinimumFlingVelocity.toFloat()
         private val maxFlingVelocity = viewConfig.scaledMaximumFlingVelocity.toFloat()
@@ -1905,11 +1911,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             )
         }
 
-        private var extentStrokes: List<Stroke>? = null
-        private var extentItems: List<PaperItem>? = null
-        private var extentWidth = -1
-        private var extentHeight = -1
-        private val extent = FloatArray(2)
 
         /**
          * Right edge (plus 12dp when past the view) and lowest point of all content, cached per strokes/items list and width.
