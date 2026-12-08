@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.hypot
 import kotlin.math.min
@@ -32,6 +33,8 @@ internal object HanziPracticeDialog {
         practice: Boolean = true,
         // Filled Kai stroke shapes matching word.strokes one-to-one; null draws median lines.
         outlines: List<android.graphics.Path>? = null,
+        // Components and etymology; its stroke indices follow [outlines].
+        parts: HanziParts? = null,
     ): Dialog {
         val density = context.resources.displayMetrics.density
         val dp = { v: Int -> (v * density).roundToInt() }
@@ -67,6 +70,7 @@ internal object HanziPracticeDialog {
             onCompleted = onCompleted,
             practice = practice,
             outlines = outlines?.takeIf { it.size == word.strokes.size },
+            strokeColors = parts?.let { roleColors(it, word.strokes.size) },
         )
 
         // Header: character + pinyin / Hán-Việt / meaning + close
@@ -142,10 +146,16 @@ internal object HanziPracticeDialog {
             },
         )
         root.addView(controls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        if (parts != null) addParts(context, root, word, parts, outlines?.takeIf { it.size == word.strokes.size }, dp)
 
         return Dialog(context).apply {
             dialogRef = this
-            setContentView(root, ViewGroup.LayoutParams(dp(348), ViewGroup.LayoutParams.WRAP_CONTENT))
+            // Scrolls when the component list makes the card taller than the screen.
+            val scroll = ScrollView(context).apply {
+                isVerticalScrollBarEnabled = false
+                addView(root)
+            }
+            setContentView(scroll, ViewGroup.LayoutParams(dp(348), ViewGroup.LayoutParams.WRAP_CONTENT))
             window?.setBackgroundDrawableResource(android.R.color.transparent)
             setCanceledOnTouchOutside(true)
             setOnDismissListener {
@@ -153,6 +163,101 @@ internal object HanziPracticeDialog {
                 onDismiss()
             }
             show()
+        }
+    }
+
+    /** A row per component (its strokes in the character on the left, Hán-Việt and gloss on the right), then why. */
+    private fun addParts(
+        context: Context,
+        root: LinearLayout,
+        word: HanziWord,
+        parts: HanziParts,
+        outlines: List<Path>?,
+        dp: (Int) -> Int,
+    ) {
+        fun label(sp: Float, color: Int) = TextView(context).apply {
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        }
+        if (parts.parts.isNotEmpty()) {
+            root.addView(label(13f, COLOR_MUTED).apply { setText(R.string.hanzi_parts_title) }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(14); bottomMargin = dp(4) })
+        }
+        for (part in parts.parts) {
+            val role = when {
+                part.givesMeaning && part.givesSound -> context.getString(R.string.hanzi_part_both)
+                part.givesMeaning -> context.getString(R.string.hanzi_part_meaning)
+                part.givesSound -> context.getString(R.string.hanzi_part_sound)
+                else -> null
+            }
+            // The strokes, not the text, carry the colour: meaning red, sound blue, both or neither ink.
+            val roleColor = roleColor(part)
+            val glyph: View = if (outlines != null && part.strokes.isNotEmpty()) {
+                HanziPartGlyph(context, outlines, part.strokes.toSet(), roleColor)
+            } else {
+                label(30f, roleColor).apply { text = RareHanFont.styled(context, part.char); gravity = Gravity.CENTER }
+            }
+            root.addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), 0, dp(4))
+                addView(glyph, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(12) })
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(label(14f, COLOR_ACCENT).apply {
+                        text = RareHanFont.styled(context, listOfNotNull(part.char, part.hanViet.ifEmpty { null }, role).joinToString("  ·  "))
+                        paint.isFakeBoldText = true
+                    })
+                    if (part.meaning.isNotEmpty()) addView(label(13f, COLOR_TEXT).apply { text = RareHanFont.styled(context, part.meaning) })
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val why = explain(context, word, parts) ?: return
+        root.addView(label(13f, COLOR_TEXT).apply {
+            text = RareHanFont.styled(context, why)
+            setLineSpacing(0f, 1.15f)
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+    }
+
+    /** Per stroke of the character: red for a meaning part, blue for a sound part, 0 (ink) for the rest. */
+    private fun roleColors(parts: HanziParts, strokeCount: Int): IntArray {
+        val colors = IntArray(strokeCount)
+        for (part in parts.parts) {
+            val color = roleColor(part)
+            if (color == COLOR_TEXT) continue
+            for (i in part.strokes) if (i in 0 until strokeCount) colors[i] = color
+        }
+        return colors
+    }
+
+    private fun roleColor(part: HanziPart) = when {
+        part.givesMeaning && part.givesSound -> COLOR_TEXT
+        part.givesMeaning -> COLOR_MEANING
+        part.givesSound -> COLOR_SOUND
+        else -> COLOR_TEXT
+    }
+
+    private fun explain(context: Context, word: HanziWord, parts: HanziParts): String? {
+        if (parts.origin.isNotEmpty()) return context.getString(R.string.hanzi_why_origin, parts.origin)
+        fun named(char: String): String {
+            val hv = parts.parts.firstOrNull { it.char == char }?.hanViet.orEmpty()
+            return if (hv.isEmpty()) char else "$char ($hv)"
+        }
+        val hint = parts.hint.trimEnd('.')
+        return when {
+            // Make Me a Hanzi's hint for a sound-meaning character is the gloss of its meaning part.
+            parts.type == "pictophonetic" && parts.semantic.isNotEmpty() && parts.phonetic.isNotEmpty() ->
+                context.getString(
+                    R.string.hanzi_why_pictophonetic,
+                    word.char, named(parts.semantic), hint.ifEmpty { "—" }, named(parts.phonetic),
+                )
+            hint.isEmpty() -> null
+            parts.type == "pictographic" -> context.getString(R.string.hanzi_why_pictographic, word.char, hint)
+            parts.type == "ideographic" -> context.getString(R.string.hanzi_why_ideographic, word.char, hint)
+            else -> context.getString(R.string.hanzi_why_hint, word.char, hint)
         }
     }
 
@@ -182,6 +287,8 @@ internal object HanziPracticeDialog {
     private const val COLOR_TEXT = 0xff302e29.toInt()
     private const val COLOR_MUTED = 0xff736c60.toInt()
     private const val COLOR_ACCENT = 0xff984631.toInt()
+    private const val COLOR_MEANING = 0xffc0392b.toInt()
+    private const val COLOR_SOUND = 0xff1f5fbf.toInt()
 }
 
 @SuppressLint("ViewConstructor")
@@ -192,9 +299,17 @@ private class HanziPracticeCanvas(
     private val onCompleted: (Int) -> Unit,
     private val practice: Boolean,
     private val outlines: List<Path>?,
+    // Per stroke, a component's role colour (0 keeps the default); applies to the filled outlines.
+    strokeColors: IntArray? = null,
 ) : View(context) {
     private val guideFill = HanziGlyph.fillPaint(0xffe2d9c8.toInt())
     private val inkFill = HanziGlyph.fillPaint(0xff272320.toInt())
+    private val roleInk = strokeColors?.map { if (it != 0) HanziGlyph.fillPaint(it) else null }
+    // The guide shows the same colours, faded, so the parts read before any stroke is written.
+    private val roleGuide = strokeColors?.map { if (it != 0) HanziGlyph.fillPaint((it and 0x00ffffff) or 0x48000000) else null }
+    private val roleGrow = strokeColors?.map { if (it != 0) HanziGlyph.growPaint(it) else null }
+    private fun ink(i: Int) = roleInk?.getOrNull(i) ?: inkFill
+    private fun guide(i: Int) = roleGuide?.getOrNull(i) ?: guideFill
     private val accentFill = HanziGlyph.fillPaint(0xff984631.toInt())
     private val accentGrow = HanziGlyph.growPaint(0xff984631.toInt())
 
@@ -372,7 +487,7 @@ private class HanziPracticeCanvas(
         // Silhouette guide
         if (showGuide) {
             if (outlines != null) {
-                inBox(canvas) { for (o in outlines) canvas.drawPath(o, guideFill) }
+                inBox(canvas) { outlines.forEachIndexed { i, o -> canvas.drawPath(o, guide(i)) } }
             } else {
                 for (stroke in word.strokes) {
                     drawNormalizedStroke(canvas, stroke, 1f, guideStrokePaint, drawTip = false)
@@ -386,9 +501,10 @@ private class HanziPracticeCanvas(
             val frac = (animProgress - fullCount).coerceIn(0f, 1f)
             if (outlines != null) {
                 inBox(canvas) {
-                    for (i in 0 until fullCount) canvas.drawPath(outlines[i], inkFill)
+                    for (i in 0 until fullCount) canvas.drawPath(outlines[i], ink(i))
                     if (fullCount < word.strokes.size) {
-                        HanziGlyph.drawGrowing(canvas, outlines[fullCount], word.strokes[fullCount], frac, accentGrow)
+                        val grow = roleGrow?.getOrNull(fullCount) ?: accentGrow
+                        HanziGlyph.drawGrowing(canvas, outlines[fullCount], word.strokes[fullCount], frac, grow)
                     }
                 }
                 return
@@ -404,7 +520,7 @@ private class HanziPracticeCanvas(
 
         // Practice mode: draw matched strokes
         if (outlines != null) {
-            inBox(canvas) { for (i in 0 until matchedCount) canvas.drawPath(outlines[i], inkFill) }
+            inBox(canvas) { for (i in 0 until matchedCount) canvas.drawPath(outlines[i], ink(i)) }
         } else {
             for (i in 0 until matchedCount) {
                 drawNormalizedStroke(canvas, word.strokes[i], 1f, inkStrokePaint, drawTip = false)
@@ -459,6 +575,8 @@ private class HanziPracticeCanvas(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // The card sits in a ScrollView; keep vertical strokes from scrolling it.
+                parent?.requestDisallowInterceptTouchEvent(true)
                 if (animProgress >= 0f) stopAnimations()
                 if (matchedCount >= word.strokes.size) {
                     resetPractice()
@@ -563,5 +681,24 @@ private class HanziPracticeCanvas(
         if (drawTip) {
             canvas.drawCircle(tipX, tipY, 5.5f * density, dotPaint)
         }
+    }
+}
+
+/** The whole character in faint ink with one component's strokes dark, so the part shows where it sits. */
+@SuppressLint("ViewConstructor")
+private class HanziPartGlyph(
+    context: Context,
+    private val outlines: List<Path>,
+    private val strokes: Set<Int>,
+    color: Int,
+) : View(context) {
+    private val faint = HanziGlyph.fillPaint(0xffe2d9c8.toInt())
+    private val ink = HanziGlyph.fillPaint(color)
+
+    override fun onDraw(canvas: Canvas) {
+        val save = canvas.save()
+        canvas.scale(width / 100f, height / 100f)
+        outlines.forEachIndexed { i, path -> canvas.drawPath(path, if (i in strokes) ink else faint) }
+        canvas.restoreToCount(save)
     }
 }

@@ -127,6 +127,36 @@ class SongPracticeTests {
     }
 
     @Test
+    fun bundledPartsSplitCharactersIntoComponents() {
+        val asset = File("../assets/hanzi/parts.txt.gz").takeIf { it.exists() } ?: File("assets/hanzi/parts.txt.gz")
+        val found = HashMap<String, HanziParts>()
+        GZIPInputStream(asset.inputStream()).bufferedReader().useLines { lines ->
+            for (line in lines) {
+                val char = line.substringBefore('\t')
+                if (char in setOf("海", "好", "由", "们", "白")) found[char] = HanziParts.parse(line)!!
+            }
+        }
+        val sea = found.getValue("海")
+        assertEquals("pictophonetic", sea.type)
+        assertEquals(listOf("氵", "每"), sea.parts.map { it.char })
+        assertEquals("thủy", sea.parts[0].hanViet)
+        assertTrue(sea.parts[0].meaning, sea.parts[0].meaning.endsWith("bộ 85"))
+        assertTrue(sea.origin, sea.origin.startsWith("Chữ hình thanh"))
+        assertEquals(listOf(0, 1, 2), sea.parts[0].strokes)
+        assertEquals("每", sea.phonetic)
+        assertTrue(sea.parts[0].givesMeaning && !sea.parts[0].givesSound)
+        assertTrue(sea.parts[1].givesSound && !sea.parts[1].givesMeaning)
+        assertEquals(listOf("nữ", "tử"), found.getValue("好").parts.map { it.hanViet })
+        // Wiktionary: a picture of shoots, not "road 丨 + field 田".
+        assertTrue(found.getValue("由").parts.isEmpty())
+        assertTrue(found.getValue("由").origin.startsWith("Chữ tượng hình"))
+        // 门 is radical 169 (môn), which the wiki table files under 168.
+        assertTrue(found.getValue("们").parts[1].meaning.endsWith("bộ 169"))
+        // "Two theories:" keeps the listed theories that follow it.
+        assertTrue(found.getValue("白").origin, found.getValue("白").origin.contains("(2) Đầu người"))
+    }
+
+    @Test
     fun outlineDecoderReadsDeltasAndEscapes() {
         // M (10,20) abs; L delta (+2,-3); L escape to (200,40); Z
         val bytes = byteArrayOf('M'.code.toByte(), 10, 20, 'L'.code.toByte(), 2, -3, 'L'.code.toByte(), -128, 0, 200.toByte(), 40, 'Z'.code.toByte())
