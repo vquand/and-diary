@@ -1,6 +1,7 @@
 package io.github.vquand.anddiary
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
@@ -549,6 +550,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     private var hanziOpenSeq = 0L
     private var songOpenSeq = 0L
 
+    // Last init, below every field of this class, so the first load sees a fully built sheet and page.
+    init {
+        paper.startLoad()
+    }
+
     private fun openHanziPractice(item: PaperItem) {
         if (isSwitchingDate) return
         val listed = itemsStore.hanziCatalog.find(item.ref) ?: return
@@ -989,7 +995,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
     }
 
     private fun openExportSelectionDialog(copyMode: Boolean = false) {
-        if (isSwitchingDate) return
+        // Posted from the copy handle; the sheet may have closed since.
+        val activity = context as? Activity
+        if (isSwitchingDate || !isAttachedToWindow || activity?.isFinishing == true || activity?.isDestroyed == true) return
         hidePopovers()
         paper.cancelGesture()
         if (exportDialog?.isShowing == true) return
@@ -1581,7 +1589,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private var pendingDeselectPointerId: Int? = null
         private var offset = 0f
         private var sheetHeight = 0f
-        // Above init: startLoad (run from init) reaches contentExtent through maxOffset.
         private var extentStrokes: List<Stroke>? = null
         private var extentItems: List<PaperItem>? = null
         private var extentWidth = -1
@@ -1602,7 +1609,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             setBackgroundColor(paperPalette.paper)
             contentDescription = context.getString(R.string.writing_paper)
             addView(ink, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            startLoad(initial = true)
             ink.addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
                 override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
                     val currentCompleted = mutableListOf<Stroke>()
@@ -1673,7 +1679,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             })
         }
 
-        fun startLoad(initial: Boolean = false) {
+        fun startLoad() {
             val seq = ++loadSeq
             cancelPendingHanziPick()
             // Reset when the load starts, so a touch while it loads (a popover, the media picker) still counts.
@@ -1681,7 +1687,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             loading = true
             readable = false
             pendingHistoryAction = null
-            if (!initial) cancelGesture()
+            cancelGesture()
             loadingBitmaps.clear()
             preloadWaiters.clear()
             pendingPreloadedContours.clear()
@@ -1701,8 +1707,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             offset = 0f
             sheetHeight = height * 2f
             resetPageView()
-            // The outer toolbar (and `paper` itself) is not constructed yet while Paper's own init runs.
-            if (!initial) updateHistoryButtons()
+            updateHistoryButtons()
             invalidate()
             val capturedEntry = entry
             val capturedStore = itemsStore
@@ -1849,7 +1854,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         // Decoded bitmaps are capped, so only load what is near the viewport; scrolling requests the rest from onDraw.
         private fun isNearViewport(item: PaperItem): Boolean {
-            if (height <= 0) return true
+            // Not laid out yet: onDraw requests what it shows once it is.
+            if (height <= 0) return false
             val margin = height.toFloat()
             val visible = visiblePaperRect()
             return item.y + item.height >= visible.top - margin && item.y <= visible.bottom + margin
@@ -1910,7 +1916,6 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 items = selectedItems,
             )
         }
-
 
         /**
          * Right edge (plus 12dp when past the view) and lowest point of all content, cached per strokes/items list and width.
