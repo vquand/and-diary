@@ -202,6 +202,7 @@ def load_origins(kaikki: Path, chars: set[str]) -> tuple[dict[str, str], dict[st
 
 
 def tidy_origin(text: str) -> str:
+    text = re.sub(r"https?://\S+", "", text)  # links rendered as text (晉's "(jìn)https://ctext.org/...")
     paragraphs: list[str] = []
     bullets = 0
     for line in (p.strip() for p in text.split("\n")):
@@ -314,6 +315,8 @@ def main(
         char = entry["character"]
         ety = entry.get("etymology") or {}
         origin = origins.get(char, "")
+        if re.fullmatch(r"Simplified Chinese(?: character)?\.?", origin):
+            origin = ""  # says nothing; 呙 then takes 咼's origin
         trad = traditional.get(char)
         if not origin and trad and origins.get(trad):
             origin = f"Simplified from {trad}. {origins[trad]}"
@@ -333,7 +336,8 @@ def main(
             ]
             named = [c for c in named if c != char]
             found = [(c, []) for c in named] if len(named) >= 2 else []
-        if re.match(r"(?:An? )?pictogram\b", re.sub(r"^Simplified from [^.]*\. ", "", origin), re.I):
+        # A bare "Pictogram." (凸, 朋) explains nothing, so the parts stay.
+        if re.match(r"(?:An? )?pictogram\b(?!\.?$)", re.sub(r"^Simplified from [^.]*\. ", "", origin), re.I):
             # A picture is not built from parts: 日 is the sun, not 口 + 一; 東 is a tied sack, not 木 + 日.
             found = []
         if not found and not origin and not ety.get("hint"):
