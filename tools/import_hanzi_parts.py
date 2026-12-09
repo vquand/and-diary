@@ -206,8 +206,10 @@ def tidy_origin(text: str) -> str:
     paragraphs: list[str] = []
     bullets = 0
     for line in (p.strip() for p in text.split("\n")):
-        if not line:
-            continue
+        if not line or re.fullmatch(r"\* \S+ \(Chinese\)", line):
+            continue  # the Wikipedia sister box (天's "* 天 (Chinese)")
+        if re.match(r"\* (?:Mandarin|Cantonese|Hakka|Southern Min|Eastern Min|Wu|Middle Chinese|Old Chinese)\b", line):
+            break  # a Pronunciation box nested in the section (帘, 蜋): nothing after it is the origin
         # "Two theories:" is followed by one "*" (or numbered "#") line per theory: fold them into that paragraph.
         if line.startswith(("*", "#")) and paragraphs and (paragraphs[-1].endswith(":") or bullets):
             bullets += 1
@@ -336,8 +338,7 @@ def main(
             ]
             named = [c for c in named if c != char]
             found = [(c, []) for c in named] if len(named) >= 2 else []
-        # A bare "Pictogram." (凸, 朋) explains nothing, so the parts stay.
-        if re.match(r"(?:An? )?pictogram\b(?!\.?$)", re.sub(r"^Simplified from [^.]*\. ", "", origin), re.I):
+        if re.match(r"(?:An? )?pictogram\b", re.sub(r"^Simplified from [^.]*\. ", "", origin), re.I):
             # A picture is not built from parts: 日 is the sun, not 口 + 一; 東 is a tied sack, not 木 + 日.
             found = []
         if not found and not origin and not ety.get("hint"):
