@@ -46,6 +46,10 @@
     <string name="song_search_failed">Search failed. Check the connection and try again.</string>
     <string name="song_no_results">No songs with Chinese lyrics found.</string>
     <string name="song_results">Results: %1$d</string>
+    <string name="song_to_traditional">繁體</string>
+    <string name="song_to_simplified">简体</string>
+    <string name="song_switch_script">Switch</string>
+    <string name="song_switch_script_message">%1$d written characters change form and lose their ink. Switch anyway?</string>
     <string name="song_status">%1$d / %2$d characters · stroke %3$d of %4$d</string>
     <string name="song_status_done">All %1$d characters written · %2$d%% accuracy</string>
     <string name="washi_button">Washi</string>

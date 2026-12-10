@@ -266,11 +266,22 @@ internal class SongDocument(
     val source: String,
     val lines: List<String>,
     val ink: MutableList<SongInk> = mutableListOf(),
+    /** Lyrics as LRCLIB returned them, before any script conversion; same length per line as [lines]. */
+    val orig: List<String> = lines,
 ) {
     val label: String get() = if (artist.isBlank()) title else "$title · $artist"
 
     /** Independent copy for a background save while the practice view keeps adding ink. */
-    fun copy(): SongDocument = SongDocument(title, artist, source, lines, ink.toMutableList())
+    fun copy(): SongDocument = SongDocument(title, artist, source, lines, ink.toMutableList(), orig)
+
+    /**
+     * This song with [newLines] (same script switch, one character for one), keeping ink only on
+     * cells whose character stays the same. Also returns how many written characters lose their ink.
+     */
+    fun withLines(newLines: List<String>): Pair<SongDocument, Int> {
+        val (kept, lost) = ink.partition { s -> lines.getOrNull(s.line)?.getOrNull(s.col) == newLines.getOrNull(s.line)?.getOrNull(s.col) }
+        return SongDocument(title, artist, source, newLines, kept.toMutableList(), orig) to lost.distinctBy { it.line to it.col }.size
+    }
 
     fun averageScore(): Int = if (ink.isEmpty()) 0 else ink.map { it.score }.average().roundToInt().coerceIn(1, 100)
 
@@ -280,6 +291,7 @@ internal class SongDocument(
         put("artist", artist)
         put("source", source)
         put("lines", JSONArray(lines))
+        if (orig != lines) put("orig", JSONArray(orig))
         put("ink", JSONArray().apply {
             for (s in ink) {
                 put(JSONObject().apply {
@@ -309,13 +321,98 @@ internal class SongDocument(
                     inputs = Base64.getDecoder().decode(s.getString("b")),
                 )
             }
+            val lines = List(linesArr.length()) { linesArr.getString(it) }
+            val origArr = obj.optJSONArray("orig")
             return SongDocument(
                 title = obj.getString("title"),
                 artist = obj.optString("artist"),
                 source = obj.optString("source"),
-                lines = List(linesArr.length()) { linesArr.getString(it) },
+                lines = lines,
                 ink = ink,
+                orig = origArr?.let { a -> List(a.length()) { a.getString(it) } }?.takeIf { it.size == lines.size } ?: lines,
             )
+        }
+    }
+}
+
+internal enum class HanScript { SIMPLIFIED, TRADITIONAL }
+
+/**
+ * Simplified <-> traditional conversion from `assets/hanzi/convert.txt.gz` (OpenCC, tools/import_opencc.py).
+ * Every entry is one character for one character, so ink keeps its line and column.
+ */
+internal class HanziConvert(
+    private val toTrad: Map<String, String>,
+    private val toSimp: Map<String, String>,
+    /** Characters valid in both scripts (后 is also "queen" in traditional): never evidence, kept in place. */
+    private val shared: Set<Char> = emptySet(),
+) {
+    fun convert(line: String, to: HanScript): String {
+        val map = if (to == HanScript.TRADITIONAL) toTrad else toSimp
+        val out = StringBuilder(line.length)
+        var i = 0
+        while (i < line.length) {
+            // Longest phrase first, so 头发 becomes 頭髮 rather than 頭發.
+            val n = (minOf(MAX_PHRASE, line.length - i) downTo 1).firstOrNull { map.containsKey(line.substring(i, i + it)) }
+            if (n == null) {
+                out.append(line[i])
+                i++
+            } else {
+                out.append(map.getValue(line.substring(i, i + n)))
+                i += n
+            }
+        }
+        return out.toString()
+    }
+
+    /** Traditional when more characters only exist in traditional form than only in simplified form. */
+    fun script(lines: List<String>): HanScript {
+        var trad = 0
+        var simp = 0
+        for (line in lines) for (c in line) {
+            if (c in shared) continue
+            val key = c.toString()
+            if (toSimp.containsKey(key) && !toTrad.containsKey(key)) trad++
+            if (toTrad.containsKey(key) && !toSimp.containsKey(key)) simp++
+        }
+        return if (trad > simp) HanScript.TRADITIONAL else HanScript.SIMPLIFIED
+    }
+
+    /**
+     * [lines] in script [to]. Text already written that way is kept as fetched, except stray
+     * characters that are never valid in [to] (来 in mostly traditional lyrics).
+     */
+    fun lines(orig: List<String>, to: HanScript): List<String> {
+        if (script(orig) != to) return orig.map { convert(it, to) }
+        val map = if (to == HanScript.TRADITIONAL) toTrad else toSimp
+        return orig.map { line -> line.map { c -> if (c in shared) c else map[c.toString()]?.single() ?: c }.joinToString("") }
+    }
+
+    companion object {
+        private const val MAX_PHRASE = 12
+
+        /** Loads only entries made entirely of [chars], like [HanziPinyin.load]. */
+        fun load(context: Context, chars: Set<Char>): HanziConvert {
+            val toTrad = HashMap<String, String>()
+            val toSimp = HashMap<String, String>()
+            val shared = HashSet<Char>()
+            context.assets.open("hanzi/convert.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines) parse(line, chars, toTrad, toSimp, shared)
+            }
+            return HanziConvert(toTrad, toSimp, shared)
+        }
+
+        /** `s`/`t` convert toward traditional/simplified; upper case also marks the character [shared]. */
+        fun parse(line: String, chars: Set<Char>?, toTrad: MutableMap<String, String>, toSimp: MutableMap<String, String>, shared: MutableSet<Char>) {
+            val parts = line.split('\t')
+            if (parts.size != 3 || parts[1].length != parts[2].length || parts[1].length > MAX_PHRASE) return
+            if (chars != null && parts[1].any { it !in chars }) return
+            when (parts[0]) {
+                "s", "S" -> toTrad[parts[1]] = parts[2]
+                "t", "T" -> toSimp[parts[1]] = parts[2]
+                else -> return
+            }
+            if (parts[0] == "S" || parts[0] == "T") shared.add(parts[1][0])
         }
     }
 }
@@ -346,6 +443,8 @@ internal object SongPracticeDialog {
         var practice: SongPracticeView? = null
         var closed = false
         var infoDialog: Dialog? = null
+        // Set once openSong exists; the script toggle in showPractice reloads through it.
+        var reopen: (SongDocument) -> Unit = {}
 
         // Edge-to-edge (targetSdk 35+) lets the window run under the system bars; pad content clear of them.
         fun setContent(root: View) {
@@ -418,6 +517,7 @@ internal object SongPracticeDialog {
             outlines: Map<String, List<android.graphics.Path>>,
             parts: Map<String, HanziParts>,
             decoded: List<StrokeInputBatch>,
+            converter: HanziConvert?,
         ) {
             val status = text(13f, palette.muted)
             val showInfo = { char: String, reading: String?, charStrokes: HanziStrokes ->
@@ -449,23 +549,59 @@ internal object SongPracticeDialog {
                 addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
             view.scrollTo = { y -> scroll.smoothScrollTo(0, (y - scroll.height / 3).coerceAtLeast(0)) }
+            val script = converter?.script(doc.lines) ?: HanScript.SIMPLIFIED
+            val other = if (script == HanScript.SIMPLIFIED) HanScript.TRADITIONAL else HanScript.SIMPLIFIED
+            val toggle = converter?.let { conv ->
+                button(if (other == HanScript.TRADITIONAL) R.string.song_to_traditional else R.string.song_to_simplified).apply {
+                    setOnClickListener {
+                        val current = view.snapshot()
+                        val (next, lostChars) = current.withLines(conv.lines(current.orig, other))
+                        val switch = {
+                            view.stopHint()
+                            practice = null
+                            // Saved before loading, so closing mid-load keeps the ink written so far.
+                            onSave(next.copy())
+                            reopen(next)
+                        }
+                        if (lostChars == 0) {
+                            switch()
+                        } else {
+                            android.app.AlertDialog.Builder(context)
+                                .setMessage(context.getString(R.string.song_switch_script_message, lostChars))
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .setPositiveButton(R.string.song_switch_script) { _, _ -> switch() }
+                                .show()
+                        }
+                    }
+                }
+            }
             setContent(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(palette.paper)
-                addView(header(doc.label, status, null))
-                addView(View(context).apply { setBackgroundColor(palette.rule) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+                addView(header(doc.label, status, toggle))
+                // Outside the ScrollView, so it stays put while the lyrics scroll.
+                addView(ScriptRibbon(context, script), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28)))
                 addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             })
             scroll.post { view.scrollToCurrent() }
         }
 
-        fun openSong(doc: SongDocument, saveNow: Boolean) {
+        fun openSong(picked: SongDocument, saveNow: Boolean, simplify: Boolean = false) {
             setContent(LinearLayout(context).apply {
                 setBackgroundColor(palette.paper)
                 gravity = Gravity.CENTER
                 addView(text(15f, palette.muted).apply { setText(R.string.song_loading) })
             })
             io.execute {
+                val converter = runCatching { HanziConvert.load(context, (picked.lines + picked.orig).flatMapTo(HashSet()) { it.asIterable() }) }
+                    .onFailure { Log.e("DiarySong", "Could not read conversion table", it) }
+                    .getOrNull()
+                // New songs always start in simplified; the header button switches.
+                val doc = if (simplify && converter != null) {
+                    SongDocument(picked.title, picked.artist, picked.source, converter.lines(picked.orig, HanScript.SIMPLIFIED), picked.ink, picked.orig)
+                } else {
+                    picked
+                }
                 val chars = doc.lines.flatMap { line -> line.filter(SongLyrics::isHan).map(Char::toString) }.toSet()
                 val strokes = runCatching { HanziStrokeBank.load(context, chars) }
                     .onFailure { Log.e("DiarySong", "Could not read stroke data", it) }
@@ -488,7 +624,7 @@ internal object SongPracticeDialog {
                         return@post
                     }
                     if (saveNow) onSave(doc.copy())
-                    showPractice(doc, strokes, pinyin, info, outlines, parts, decoded)
+                    showPractice(doc, strokes, pinyin, info, outlines, parts, decoded, converter)
                 }
             }
         }
@@ -541,7 +677,7 @@ internal object SongPracticeDialog {
                                     ellipsize = TextUtils.TruncateAt.END
                                 })
                                 setOnClickListener {
-                                    openSong(SongDocument(hit.title, hit.artist, "lrclib:${hit.id}", hit.lines), saveNow = true)
+                                    openSong(SongDocument(hit.title, hit.artist, "lrclib:${hit.id}", hit.lines), saveNow = true, simplify = true)
                                 }
                             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                                 bottomMargin = dp(8)
@@ -573,6 +709,7 @@ internal object SongPracticeDialog {
             })
         }
 
+        reopen = { openSong(it, saveNow = false) }
         if (initial == null) showSearch() else openSong(initial, saveNow = false)
         dialog.setOnDismissListener {
             closed = true
@@ -599,6 +736,32 @@ internal object SongPracticeDialog {
             }
         }
         return dialog
+    }
+}
+
+/** Decorative band above the lyrics: ink-wash lace for traditional, embossed gold for simplified. */
+@SuppressLint("ViewConstructor")
+internal class ScriptRibbon(context: Context, script: HanScript) : View(context) {
+    private val art = runCatching {
+        val name = if (script == HanScript.TRADITIONAL) "traditional" else "simplified"
+        context.assets.open("ribbons/$name.webp").use(android.graphics.BitmapFactory::decodeStream)
+    }.getOrNull()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        val bitmap = art ?: return
+        // Mirrored tiles hide the seam between repeats of a pattern that was not drawn to tile.
+        paint.shader = android.graphics.BitmapShader(bitmap, android.graphics.Shader.TileMode.MIRROR, android.graphics.Shader.TileMode.CLAMP).apply {
+            setLocalMatrix(android.graphics.Matrix().apply { val k = h.toFloat() / bitmap.height; setScale(k, k) })
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (art != null) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
     }
 }
 
