@@ -202,11 +202,14 @@ def load_origins(kaikki: Path, chars: set[str]) -> tuple[dict[str, str], dict[st
 
 
 def tidy_origin(text: str) -> str:
+    text = re.sub(r"https?://\S+", "", text)  # links rendered as text (晉's "(jìn)https://ctext.org/...")
     paragraphs: list[str] = []
     bullets = 0
     for line in (p.strip() for p in text.split("\n")):
-        if not line:
-            continue
+        if not line or re.fullmatch(r"\* \S+ \(Chinese\)", line):
+            continue  # the Wikipedia sister box (天's "* 天 (Chinese)")
+        if re.match(r"\* (?:Mandarin|Cantonese|Hakka|Southern Min|Eastern Min|Wu|Middle Chinese|Old Chinese)\b", line):
+            break  # a Pronunciation box nested in the section (帘, 蜋): nothing after it is the origin
         # "Two theories:" is followed by one "*" (or numbered "#") line per theory: fold them into that paragraph.
         if line.startswith(("*", "#")) and paragraphs and (paragraphs[-1].endswith(":") or bullets):
             bullets += 1
@@ -314,6 +317,8 @@ def main(
         char = entry["character"]
         ety = entry.get("etymology") or {}
         origin = origins.get(char, "")
+        if re.fullmatch(r"Simplified Chinese(?: character)?\.?", origin):
+            origin = ""  # says nothing; 呙 then takes 咼's origin
         trad = traditional.get(char)
         if not origin and trad and origins.get(trad):
             origin = f"Simplified from {trad}. {origins[trad]}"
