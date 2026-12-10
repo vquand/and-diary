@@ -77,6 +77,54 @@ class SongPracticeTests {
     }
 
     @Test
+    fun songDocumentKeepsOriginalLyricsOnlyWhenConverted() {
+        val plain = SongDocument("t", "a", "s", listOf("头发"))
+        assertTrue("orig" !in plain.toJson())
+        val converted = SongDocument("t", "a", "s", listOf("头发"), orig = listOf("頭髮"))
+        assertEquals(listOf("頭髮"), SongDocument.fromJson(converted.toJson()).orig)
+        assertEquals(listOf("头发"), SongDocument.fromJson(plain.toJson()).orig)
+    }
+
+    @Test
+    fun convertUsesPhrasesAndDetectsScript() {
+        val toTrad = HashMap<String, String>()
+        val toSimp = HashMap<String, String>()
+        val shared = HashSet<Char>()
+        java.util.zip.GZIPInputStream(java.io.File("../assets/hanzi/convert.txt.gz").inputStream()).bufferedReader().useLines { lines ->
+            for (line in lines) HanziConvert.parse(line, null, toTrad, toSimp, shared)
+        }
+        val conv = HanziConvert(toTrad, toSimp, shared)
+        assertEquals("頭髮", conv.convert("头发", HanScript.TRADITIONAL))
+        assertEquals("出發", conv.convert("出发", HanScript.TRADITIONAL))
+        assertEquals("我们后来", conv.convert("我們後來", HanScript.SIMPLIFIED))
+        assertEquals(HanScript.TRADITIONAL, conv.script(listOf("我們後來說")))
+        assertEquals(HanScript.SIMPLIFIED, conv.script(listOf("我们后来说")))
+        // Already traditional: the original comes back unchanged instead of a round trip.
+        assertEquals(listOf("頭髮"), conv.lines(listOf("頭髮"), HanScript.TRADITIONAL))
+        // Stray simplified 来 is fixed; 里 (village) and 后 (queen) are valid traditional and stay.
+        assertEquals(listOf("我們後來鄰里皇后"), conv.lines(listOf("我們後来鄰里皇后"), HanScript.TRADITIONAL))
+    }
+
+    @Test
+    fun switchingScriptDropsInkOnlyOnChangedCharacters() {
+        val doc = SongDocument(
+            "t", "a", "s", listOf("头发好"),
+            ink = mutableListOf(
+                SongInk(0, 0, 0, 80, byteArrayOf(1)),
+                SongInk(0, 0, 0, 80, byteArrayOf(2)),
+                SongInk(0, 1, 0, 80, byteArrayOf(3)),
+                SongInk(0, 2, 0, 80, byteArrayOf(4)),
+            ),
+            orig = listOf("頭髮好"),
+        )
+        val (next, lost) = doc.withLines(listOf("頭髮好"))
+        assertEquals(2, lost)
+        assertEquals(listOf(0 to 2), next.ink.map { it.line to it.col })
+        assertEquals(listOf("頭髮好"), next.lines)
+        assertEquals(listOf("頭髮好"), next.orig)
+    }
+
+    @Test
     fun annotatePrefersLongestWordAndSkipsUnknown() {
         val dict = mapOf(
             "银行" to listOf("yín", "háng"),
