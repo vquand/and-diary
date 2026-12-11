@@ -587,8 +587,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     },
                     outlines = if (paired) outlines else null,
                     parts = parts,
-                    // 6 units of the 0–100 box ≈ 16dp at full pressure on the 276dp practice grid.
-                    brush = Brush.createWithColorIntArgb(brushes.softBrushFamily, brushes.brushColor, 6f, 0.1f),
+                    brushFamily = brushes.calligraphyFamily,
+                    brushColor = brushes.brushColor,
                 )
                 hanziDialog = shown
                 updateToolbar()
@@ -645,7 +645,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         shown = SongPracticeDialog.show(
             context = context,
             initial = initial,
-            brushFamily = brushes.softBrushFamily,
+            brushFamily = brushes.calligraphyFamily,
             brushColor = brushes.brushColor,
             onSave = { doc ->
                 saveSongAsync(targetDate, targetStore, itemId, exists, doc)

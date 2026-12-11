@@ -45,6 +45,61 @@ private class SharedPreferencesKeyValueStore(
     }
 }
 
+/**
+ * Ink pooling under a pen held still: the ink library smooths away time spent at one spot, so the dwell is
+ * fed in as pressure, rising toward 1 after [START_MS] and reaching it [FULL_MS] later while the pen stays
+ * within [radius]. Moving on lets the pressure fall back at once, leaving the pool where the pen rested.
+ */
+internal class InkDwell(private val radius: Float) {
+    private var anchorX = 0f
+    private var anchorY = 0f
+    private var anchorTime = Long.MIN_VALUE
+    private var lastX = 0f
+    private var lastY = 0f
+    private var lastTime = 0L
+    private var lastDwell = 0f
+    private var lastPressure = 0f
+
+    fun reset() {
+        anchorTime = Long.MIN_VALUE
+        lastDwell = 0f
+    }
+
+    /**
+     * After a hold at the stroke's end, [add]s a ring of samples a fraction of [radius] around the last one:
+     * the ink library drops trailing samples that do not move, which would lose the pool at a pressed end.
+     */
+    fun settle(add: (x: Float, y: Float, elapsedMs: Long, pressure: Float) -> Unit) {
+        if (lastDwell <= 0f) return
+        val r = radius * 0.25f
+        for (i in 1..RING) {
+            val a = 2.0 * Math.PI * i / RING
+            add(lastX + r * kotlin.math.cos(a).toFloat(), lastY + r * kotlin.math.sin(a).toFloat(), lastTime + i, lastPressure)
+        }
+    }
+
+    fun pressure(x: Float, y: Float, elapsedMs: Long, pressure: Float): Float {
+        if (anchorTime == Long.MIN_VALUE || kotlin.math.hypot(x - anchorX, y - anchorY) > radius) {
+            anchorX = x
+            anchorY = y
+            anchorTime = elapsedMs
+        }
+        val dwell = ((elapsedMs - anchorTime - START_MS).toFloat() / FULL_MS).coerceIn(0f, 1f)
+        lastX = x
+        lastY = y
+        lastTime = elapsedMs
+        lastDwell = dwell
+        lastPressure = pressure + (1f - pressure) * dwell
+        return lastPressure
+    }
+
+    companion object {
+        private const val RING = 8
+        const val START_MS = 120L
+        const val FULL_MS = 600L
+    }
+}
+
 internal class DiaryBrushes(context: Context, private val density: Float) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val bankSelection = BrushBankSelection(SharedPreferencesKeyValueStore(prefs))
@@ -59,6 +114,34 @@ internal class DiaryBrushes(context: Context, private val density: Float) {
             behaviors = listOf(
                 sizeResponse(SourceNode.Source.NORMALIZED_PRESSURE, 1f, 0.28f),
                 sizeResponse(SourceNode.Source.DISTANCE_REMAINING_IN_MULTIPLES_OF_BRUSH_SIZE, 1.2f, 0.22f),
+            ),
+        ),
+        paint = BrushPaint(),
+    )
+
+    /**
+     * Hanzi practice ink (practice card and Song lanes), drawn in a 0–100 character box, so every source is in
+     * brush-size multiples, never centimetres. A slanted oval tip makes width follow direction (verticals and
+     * 捺 thick, horizontals and 撇 thinner); pressure widens, so [InkDwell] pools ink where the pen is held;
+     * speed thins; only the last moments of a flick taper, so a stroke that ends with a press stays blunt.
+     */
+    val calligraphyFamily: BrushFamily = BrushFamily(
+        tip = BrushTip(
+            scaleX = 1f,
+            scaleY = 0.5f,
+            cornerRounding = 1f,
+            rotationDegrees = -30f,
+            behaviors = listOf(
+                sizeResponse(SourceNode.Source.NORMALIZED_PRESSURE, 1f, 0.3f),
+                BrushBehavior(
+                    TargetNode(
+                        target = TargetNode.Target.SIZE_MULTIPLIER,
+                        targetModifierRangeStart = 1f,
+                        targetModifierRangeEnd = 0.65f,
+                        input = SourceNode(SourceNode.Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, 10f, 40f, OutOfRange.CLAMP),
+                    ),
+                ),
+                sizeResponse(SourceNode.Source.TIME_FROM_INPUT_TO_STROKE_END_IN_SECONDS, 0.06f, 0.15f),
             ),
         ),
         paint = BrushPaint(),
