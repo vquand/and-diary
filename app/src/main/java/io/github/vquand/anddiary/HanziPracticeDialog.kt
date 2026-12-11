@@ -26,7 +26,6 @@ import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
-import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -590,14 +589,18 @@ private class HanziPracticeCanvas(
         if (!practice || brushFamily == null || width <= 0 || height <= 0) return false
         palmGuard.track(event)
         val index = event.actionIndex
-        when (event.actionMasked) {
+        // Side-button strokes arrive as Samsung's 211-214 actions.
+        val action = SamsungPen.action(event)
+        // The card sits in a ScrollView; keep strokes, and a palm resting before the pen lands, from scrolling it.
+        if (action == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val tool = event.getToolType(index)
                 val stylus = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_MOUSE
-                // One writer at a time; a pen landing beside a resting finger takes over, a palm never writes.
-                if (activeId == -1 && (stylus || !palmGuard.isPalm(event, index)) || stylus && activeId != -1) {
-                    // The card sits in a ScrollView; keep vertical strokes from scrolling it.
-                    parent?.requestDisallowInterceptTouchEvent(true)
+                // One writer at a time; a pen landing beside a resting finger takes over, a palm or the pen's eraser end never writes.
+                if (tool != MotionEvent.TOOL_TYPE_ERASER &&
+                    (activeId == -1 && (stylus || !palmGuard.isPalm(event, index)) || stylus && activeId != -1)
+                ) {
                     if (animProgress >= 0f) stopAnimations()
                     if (matchedCount >= word.strokes.size) resetPractice()
                     clearLive()
@@ -626,7 +629,7 @@ private class HanziPracticeCanvas(
                                 scratch.update(x, y, t, tool, StrokeInput.NO_STROKE_UNIT_LENGTH, p, StrokeInput.NO_TILT, StrokeInput.NO_ORIENTATION)
                                 runCatching { batch.add(scratch) }
                             }
-                            liveStroke = Stroke(brush ?: return@let, batch.toImmutable())
+                            if (!batch.isEmpty()) liveStroke = Stroke(brush ?: return@let, batch.toImmutable())
                         }
                         val points = activePoints.toList()
                         val stroke = liveStroke

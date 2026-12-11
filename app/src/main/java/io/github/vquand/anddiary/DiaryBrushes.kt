@@ -68,13 +68,14 @@ internal class InkDwell(private val radius: Float) {
     /**
      * After a hold at the stroke's end, [add]s a ring of samples a fraction of [radius] around the last one:
      * the ink library drops trailing samples that do not move, which would lose the pool at a pressed end.
+     * The samples are [RING_STEP_MS] apart so the first ones sit outside the brush's end-of-stroke taper.
      */
     fun settle(add: (x: Float, y: Float, elapsedMs: Long, pressure: Float) -> Unit) {
         if (lastDwell <= 0f) return
         val r = radius * 0.25f
         for (i in 1..RING) {
             val a = 2.0 * Math.PI * i / RING
-            add(lastX + r * kotlin.math.cos(a).toFloat(), lastY + r * kotlin.math.sin(a).toFloat(), lastTime + i, lastPressure)
+            add(lastX + r * kotlin.math.cos(a).toFloat(), lastY + r * kotlin.math.sin(a).toFloat(), lastTime + i * RING_STEP_MS, lastPressure)
         }
     }
 
@@ -94,7 +95,9 @@ internal class InkDwell(private val radius: Float) {
     }
 
     companion object {
-        private const val RING = 8
+        const val RING = 8
+        // The first ring samples land 80 and 70 ms before the stroke ends, outside calligraphyFamily's 60 ms taper.
+        const val RING_STEP_MS = 10L
         const val START_MS = 120L
         const val FULL_MS = 600L
     }

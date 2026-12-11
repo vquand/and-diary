@@ -2017,4 +2017,25 @@ class DiaryCoreTests {
         assertEquals(1f, MoonProgress.finishing(from, MoonProgress.FINISH_MS), 0f)
         assertEquals(1f, MoonProgress.finishing(from, MoonProgress.FINISH_MS * 3), 0f)
     }
+
+    @Test
+    fun inkDwellPoolsWhileHeldAndRingsTheEnd() {
+        val dwell = InkDwell(radius = 2f)
+        assertEquals(0.4f, dwell.pressure(0f, 0f, 0, 0.4f), 0f)
+        assertEquals(0.4f, dwell.pressure(1f, 0f, InkDwell.START_MS, 0.4f), 0f)
+        assertEquals(1f, dwell.pressure(1f, 1f, InkDwell.START_MS + InkDwell.FULL_MS, 0.4f), 1e-4f)
+        // Moving past the radius re-anchors, so pressure falls back at once.
+        assertEquals(0.4f, dwell.pressure(10f, 0f, 2000, 0.4f), 0f)
+        val ring = mutableListOf<Long>()
+        dwell.settle { _, _, t, _ -> ring.add(t) }
+        assertTrue(ring.isEmpty())
+        dwell.pressure(10f, 0f, 2000 + InkDwell.START_MS + InkDwell.FULL_MS, 0.4f)
+        dwell.settle { _, _, t, p -> ring.add(t); assertEquals(1f, p, 1e-4f) }
+        assertEquals(InkDwell.RING, ring.size)
+        assertTrue(ring.last() - ring.first() >= 60)
+        dwell.reset()
+        ring.clear()
+        dwell.settle { _, _, t, _ -> ring.add(t) }
+        assertTrue(ring.isEmpty())
+    }
 }
