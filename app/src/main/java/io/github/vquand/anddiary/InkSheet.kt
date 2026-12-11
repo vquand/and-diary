@@ -2637,6 +2637,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         /** Shifts the pan so the sheet stays on screen; scroll and fling can't lose it off an edge. */
         private fun keepPageOnScreen() {
+            // The page can narrow (undo, erase, delete) or the view widen (rotation) under a kept sideways pan.
+            // Not mid-gesture: a pinch passing through the 1x snap would stop tracking sideways, then jump.
+            if (pageGesture == null && pageScale == 1f && pageRotation == 0f) clampSidewaysPan()
             if (!isPageTransformed()) return
             val (panX, panY) = LassoGeometry.keepPageOnScreenPan(
                 viewW = width.toFloat(), viewH = height.toFloat(), sheetW = pageWidth(), sheetH = sheetHeight,
@@ -2650,13 +2653,18 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private fun finishPageGesture() {
             pageGesture = null
             if (pageScale == 1f && pageRotation == 0f) {
-                // Back at the normal view: drop sideways pan and fold vertical pan into the scroll offset.
+                // Back at the normal view: fold vertical pan into the scroll offset; keep sideways pan only
+                // where the page is wider than the view (landscape content seen in portrait).
                 val panY = pagePanY
-                pagePanX = 0f
+                clampSidewaysPan()
                 pagePanY = 0f
                 offset = (offset - panY).coerceIn(0f, maxOffset())
             }
             invalidate()
+        }
+
+        private fun clampSidewaysPan() {
+            pagePanX = LassoGeometry.clampSidewaysPan(pagePanX, width.toFloat(), pageWidth())
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent) = true
