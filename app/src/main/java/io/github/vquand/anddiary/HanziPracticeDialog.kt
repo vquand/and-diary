@@ -45,6 +45,7 @@ internal object HanziPracticeDialog {
         brushFamily: BrushFamily? = null,
         brushColor: Int = 0xff272320.toInt(),
     ): Dialog {
+        require(!practice || brushFamily != null) { "practice needs a brush" }
         val density = context.resources.displayMetrics.density
         val dp = { v: Int -> (v * density).roundToInt() }
 
@@ -316,6 +317,9 @@ internal object HanziPracticeDialog {
 @SuppressLint("ViewConstructor")
 private class PalmScrollView(context: Context, private val canvas: HanziPracticeCanvas) : ScrollView(context) {
     private var toCanvas = false
+    private var downOverGrid = false
+    private var dx = 0f
+    private var dy = 0f
     private val here = IntArray(2)
     private val there = IntArray(2)
 
@@ -326,24 +330,40 @@ private class PalmScrollView(context: Context, private val canvas: HanziPractice
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         canvas.palmGuard.track(event)
-        getLocationOnScreen(here)
-        canvas.getLocationOnScreen(there)
-        val dx = (here[0] - there[0]).toFloat()
-        val dy = (here[1] - there[1]).toFloat()
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            // The card cannot scroll under a stream the grid holds, so the offset is taken once.
+            gridOffset()
             val x = event.x + dx
             val y = event.y + dy
-            val overGrid = x >= 0f && y >= 0f && x < canvas.width && y < canvas.height
-            toCanvas = !overGrid && canvas.palmGuard.isPalm(event, 0)
+            downOverGrid = x >= 0f && y >= 0f && x < canvas.width && y < canvas.height
+            toCanvas = !downOverGrid && canvas.palmGuard.isPalm(event, 0)
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN && !toCanvas && !downOverGrid &&
+            event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_STYLUS
+        ) {
+            // A hand not yet taken for a palm holds a button or the padding; the pen landing now writes
+            // on the grid instead of joining that stream, and the button or scroll is cancelled.
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            gridOffset()
+            toCanvas = true
         }
         if (!toCanvas) return super.dispatchTouchEvent(event)
         val local = MotionEvent.obtain(event)
         local.offsetLocation(dx, dy)
         canvas.dispatchTouchEvent(local)
         local.recycle()
-        val action = event.actionMasked
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) toCanvas = false
         return true
+    }
+
+    private fun gridOffset() {
+        getLocationOnScreen(here)
+        canvas.getLocationOnScreen(there)
+        dx = (here[0] - there[0]).toFloat()
+        dy = (here[1] - there[1]).toFloat()
     }
 }
 
@@ -642,11 +662,8 @@ private class HanziPracticeCanvas(
                 val tool = event.getToolType(index)
                 val stylus = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_MOUSE
                 // One writer at a time; a pen landing beside a resting finger takes over, a palm or the pen's eraser end never writes.
-                if (tool != MotionEvent.TOOL_TYPE_ERASER &&
-                    (activeId == -1 && (stylus || !palmGuard.isPalm(event, index)) || stylus && activeId != -1)
-                ) {
+                if (tool != MotionEvent.TOOL_TYPE_ERASER && (stylus || activeId == -1 && !palmGuard.isPalm(event, index))) {
                     if (animProgress >= 0f) stopAnimations()
-                    if (matchedCount >= word.strokes.size) resetPractice()
                     clearLive()
                     activeId = event.getPointerId(index)
                     downTime = event.eventTime
@@ -679,6 +696,8 @@ private class HanziPracticeCanvas(
                         val stroke = liveStroke
                         // A still tap is not a stroke: never score it or keep its dot (same floor as the Song lanes).
                         val drawn = HanziStrokeMatcher.polylineLength(points) >= HanziStrokeMatcher.MIN_STROKE_BOX
+                        // A finished character starts over only for a real stroke, so a stray tap keeps it.
+                        if (drawn && matchedCount >= word.strokes.size) resetPractice()
                         if (drawn && evaluateStroke(points) && stroke != null) inkStrokes.add(stroke)
                     }
                     clearLive()

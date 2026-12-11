@@ -38,6 +38,9 @@ class DiaryCoreTests {
 
         assertNotNull(HanziStrokeMatcher.matchScore(userDot, dot))
         assertNull(HanziStrokeMatcher.matchScore(tooLong, dot))
+        // The tap floor must keep a real 丶 and drop a still tap.
+        assertTrue(HanziStrokeMatcher.polylineLength(userDot) >= HanziStrokeMatcher.MIN_STROKE_BOX)
+        assertTrue(HanziStrokeMatcher.polylineLength(listOf(50f to 50f, 50f to 50f)) < HanziStrokeMatcher.MIN_STROKE_BOX)
     }
 
     @Test
