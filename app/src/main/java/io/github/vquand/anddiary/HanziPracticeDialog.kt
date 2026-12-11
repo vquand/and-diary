@@ -633,7 +633,9 @@ private class HanziPracticeCanvas(
                         }
                         val points = activePoints.toList()
                         val stroke = liveStroke
-                        if (evaluateStroke(points) && stroke != null) inkStrokes.add(stroke)
+                        // A still tap is not a stroke: never score it or keep its dot (same floor as the Song lanes).
+                        val drawn = HanziStrokeMatcher.polylineLength(points) >= HanziStrokeMatcher.MIN_STROKE_BOX
+                        if (drawn && evaluateStroke(points) && stroke != null) inkStrokes.add(stroke)
                     }
                     clearLive()
                 }

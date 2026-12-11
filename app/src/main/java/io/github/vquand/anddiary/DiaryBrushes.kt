@@ -96,7 +96,7 @@ internal class InkDwell(private val radius: Float) {
 
     companion object {
         const val RING = 8
-        // The first ring samples land 80 and 70 ms before the stroke ends, outside calligraphyFamily's 60 ms taper.
+        // The held end and the first ring sample sit 80 and 70 ms before the stroke ends, outside calligraphyFamily's 60 ms taper.
         const val RING_STEP_MS = 10L
         const val START_MS = 120L
         const val FULL_MS = 600L

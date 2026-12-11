@@ -1297,7 +1297,7 @@ internal class SongPracticeView(
             }
         }
         // A quick dot is a real stroke; a tap that barely moved is not, and must not score as one.
-        if (HanziStrokeMatcher.polylineLength(points) < MIN_STROKE_BOX) {
+        if (HanziStrokeMatcher.polylineLength(points) < HanziStrokeMatcher.MIN_STROKE_BOX) {
             if (tap) selectedKey = cellAt(penDownX, penDownY)?.let { key(it.line, it.col) }
             return
         }
@@ -1332,8 +1332,6 @@ internal class SongPracticeView(
     private companion object {
         const val TAP_MS = 350L
         const val TAP_SLOP_DP = 10f
-        /** Shortest stroke, in the cell's 0-100 box, that is scored rather than taken as a tap. */
-        const val MIN_STROKE_BOX = 2f
         const val NO_BUTTON = 0
         const val BUTTON_STEP_DP = 36f
         const val HINT_BUTTON = 1
