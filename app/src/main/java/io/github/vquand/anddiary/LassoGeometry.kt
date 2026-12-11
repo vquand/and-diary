@@ -302,6 +302,9 @@ internal object LassoGeometry {
         return px.toFloat() to py.toFloat()
     }
 
+    /** Sideways pan at 1× and 0°: the paper keeps covering the view; pan exists only where the sheet is wider. */
+    fun clampSidewaysPan(panX: Float, viewW: Float, sheetW: Float): Float = panX.coerceIn(minOf(0f, viewW - sheetW), 0f)
+
     /**
      * Paper distance one-finger scroll may go past each end of the sheet on a zoomed or rotated page: enough
      * for the sheet end to reach the screen edge along the page's own axis through the view center.

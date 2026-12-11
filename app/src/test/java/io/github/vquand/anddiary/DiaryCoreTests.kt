@@ -476,6 +476,12 @@ class DiaryCoreTests {
         assertEquals(28.6f, LassoGeometry.pageScrollSlack(1600f, 1000f, 1.5f, 45f), 0.1f)
         assertEquals(0f, LassoGeometry.pageScrollSlack(1000f, 1600f, 0.5f, 0f), 0.01f)
 
+        // Sideways pan at 1x: kept within a wider sheet, gone once the sheet narrows to the view.
+        assertEquals(-300f, LassoGeometry.clampSidewaysPan(-300f, 800f, 1200f), 0.01f)
+        assertEquals(-400f, LassoGeometry.clampSidewaysPan(-500f, 800f, 1200f), 0.01f)
+        assertEquals(0f, LassoGeometry.clampSidewaysPan(50f, 800f, 1200f), 0.01f)
+        assertEquals(0f, LassoGeometry.clampSidewaysPan(-400f, 800f, 800f), 0.01f)
+
         assertEquals(
             "diary_2026-11-26_abc123.png",
             LassoGeometry.sanitizeExportFileName("diary_2026-11-26_abc123.png", "fallback", "png"),
