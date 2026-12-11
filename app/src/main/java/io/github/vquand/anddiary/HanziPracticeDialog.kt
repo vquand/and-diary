@@ -162,9 +162,14 @@ internal object HanziPracticeDialog {
         return Dialog(context).apply {
             dialogRef = this
             // Scrolls when the component list makes the card taller than the screen.
-            val scroll = ScrollView(context).apply {
+            val scroll = (if (practice) PalmScrollView(context, canvasView) else ScrollView(context)).apply {
                 isVerticalScrollBarEnabled = false
                 addView(root)
+            }
+            if (practice) {
+                // Without splitting, a palm landing while the pen writes goes to the grid (which ignores it), not a button.
+                scroll.isMotionEventSplittingEnabled = false
+                root.isMotionEventSplittingEnabled = false
             }
             setContentView(scroll, ViewGroup.LayoutParams(dp(348), ViewGroup.LayoutParams.WRAP_CONTENT))
             window?.setBackgroundDrawableResource(android.R.color.transparent)
@@ -303,6 +308,45 @@ internal object HanziPracticeDialog {
     private const val COLOR_SOUND = 0xff1f5fbf.toInt()
 }
 
+/**
+ * The practice card's scroller. A palm that lands beside the grid neither scrolls the card nor presses
+ * its buttons: its whole touch stream goes to the grid, which ignores the palm and still takes a pen
+ * that lands with it. Pen hover and touches anywhere on the card feed the grid's [PalmGuard].
+ */
+@SuppressLint("ViewConstructor")
+private class PalmScrollView(context: Context, private val canvas: HanziPracticeCanvas) : ScrollView(context) {
+    private var toCanvas = false
+    private val here = IntArray(2)
+    private val there = IntArray(2)
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        canvas.palmGuard.track(event)
+        return super.dispatchHoverEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        canvas.palmGuard.track(event)
+        getLocationOnScreen(here)
+        canvas.getLocationOnScreen(there)
+        val dx = (here[0] - there[0]).toFloat()
+        val dy = (here[1] - there[1]).toFloat()
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val x = event.x + dx
+            val y = event.y + dy
+            val overGrid = x >= 0f && y >= 0f && x < canvas.width && y < canvas.height
+            toCanvas = !overGrid && canvas.palmGuard.isPalm(event, 0)
+        }
+        if (!toCanvas) return super.dispatchTouchEvent(event)
+        val local = MotionEvent.obtain(event)
+        local.offsetLocation(dx, dy)
+        canvas.dispatchTouchEvent(local)
+        local.recycle()
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) toCanvas = false
+        return true
+    }
+}
+
 @SuppressLint("ViewConstructor")
 private class HanziPracticeCanvas(
     context: Context,
@@ -361,7 +405,7 @@ private class HanziPracticeCanvas(
     private var activeId = -1
     private var downTime = 0L
     private var lastElapsed = 0L
-    private val palmGuard = PalmGuard(density)
+    val palmGuard = PalmGuard(density)
     private val dwell = InkDwell(radius = 2f * density)
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
