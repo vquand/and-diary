@@ -587,6 +587,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     },
                     outlines = if (paired) outlines else null,
                     parts = parts,
+                    // 6 units of the 0–100 box ≈ 16dp at full pressure on the 276dp practice grid.
+                    brush = Brush.createWithColorIntArgb(brushes.softBrushFamily, brushes.brushColor, 6f, 0.1f),
                 )
                 hanziDialog = shown
                 updateToolbar()
