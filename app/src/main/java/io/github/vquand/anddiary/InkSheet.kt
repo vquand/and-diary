@@ -2358,6 +2358,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             super.onSizeChanged(width, height, oldWidth, oldHeight)
             stopFling()
             sheetHeight = maxOf(sheetHeight, height * 2f)
+            if (pageScale == 1f && pageRotation == 0f) clampSidewaysPan()
             // Moving the pan moves the bounds (panAlongPage), so settle the pan, clamp, then settle again.
             keepPageOnScreen()
             offset = offset.coerceIn(minOffset(), maxOffset())
@@ -2650,13 +2651,18 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private fun finishPageGesture() {
             pageGesture = null
             if (pageScale == 1f && pageRotation == 0f) {
-                // Back at the normal view: drop sideways pan and fold vertical pan into the scroll offset.
+                // Back at the normal view: fold vertical pan into the scroll offset; keep sideways pan only
+                // where the page is wider than the view (landscape content seen in portrait).
                 val panY = pagePanY
-                pagePanX = 0f
+                clampSidewaysPan()
                 pagePanY = 0f
                 offset = (offset - panY).coerceIn(0f, maxOffset())
             }
             invalidate()
+        }
+
+        private fun clampSidewaysPan() {
+            pagePanX = pagePanX.coerceIn(minOf(0f, width - pageWidth()), 0f)
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent) = true
