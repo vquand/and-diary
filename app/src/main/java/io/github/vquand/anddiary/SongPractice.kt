@@ -818,6 +818,7 @@ internal class SongPracticeView(
     /** A finished character the user tapped to write again; it is current until rewritten. */
     private var redoKey: Long? = null
     private val palmGuard = PalmGuard(resources.displayMetrics.density)
+    private val dwell = InkDwell(radius = 2f * resources.displayMetrics.density)
     private var penId = -1
     private var penDownX = 0f
     private var penDownY = 0f
@@ -1199,6 +1200,13 @@ internal class SongPracticeView(
                         clearLive()
                     } else {
                         addSamples(event, index)
+                        live?.let { batch ->
+                            dwell.settle { x, y, t, p ->
+                                val cell = liveCell ?: return@settle
+                                scratch.update((x - cell.x) / cellW * 100f, (y - laneTop(cell)) / laneH * 100f, t, InputToolType.STYLUS, StrokeInput.NO_STROKE_UNIT_LENGTH, p, StrokeInput.NO_TILT, StrokeInput.NO_ORIENTATION)
+                                runCatching { batch.add(scratch) }
+                            }
+                        }
                         finishStroke(event.getX(index), event.getY(index), event.eventTime)
                     }
                     penId = -1
@@ -1234,6 +1242,7 @@ internal class SongPracticeView(
         val cell = cells.getOrNull(currentIndex) ?: return
         liveCell = cell
         live = MutableStrokeInputBatch()
+        dwell.reset()
         addSamples(event, index)
     }
 
@@ -1245,12 +1254,12 @@ internal class SongPracticeView(
             val x = if (past) event.getHistoricalX(pointer, h) else event.getX(pointer)
             val y = if (past) event.getHistoricalY(pointer, h) else event.getY(pointer)
             val t = (if (past) event.getHistoricalEventTime(h) else event.eventTime) - downTime
-            val p = if (past) event.getHistoricalPressure(pointer, h) else event.getPressure(pointer)
+            val p = dwell.pressure(x, y, t, (if (past) event.getHistoricalPressure(pointer, h) else event.getPressure(pointer)).coerceIn(0f, 1f))
             val nx = (x - cell.x) / cellW * 100f
             val ny = (y - laneTop(cell)) / laneH * 100f
             val last = livePoints.lastOrNull()
             if (last != null && LassoGeometry.isDuplicateStrokeSample(last.first, last.second, lastElapsed, nx, ny, t)) continue
-            scratch.update(nx, ny, t, InputToolType.STYLUS, StrokeInput.NO_STROKE_UNIT_LENGTH, p.coerceIn(0f, 1f), StrokeInput.NO_TILT, StrokeInput.NO_ORIENTATION)
+            scratch.update(nx, ny, t, InputToolType.STYLUS, StrokeInput.NO_STROKE_UNIT_LENGTH, p, StrokeInput.NO_TILT, StrokeInput.NO_ORIENTATION)
             runCatching { batch.add(scratch) }.onSuccess {
                 livePoints.add(nx to ny)
                 lastElapsed = t
@@ -1288,7 +1297,7 @@ internal class SongPracticeView(
             }
         }
         // A quick dot is a real stroke; a tap that barely moved is not, and must not score as one.
-        if (HanziStrokeMatcher.polylineLength(points) < MIN_STROKE_BOX) {
+        if (HanziStrokeMatcher.polylineLength(points) < HanziStrokeMatcher.MIN_STROKE_BOX) {
             if (tap) selectedKey = cellAt(penDownX, penDownY)?.let { key(it.line, it.col) }
             return
         }
@@ -1323,8 +1332,6 @@ internal class SongPracticeView(
     private companion object {
         const val TAP_MS = 350L
         const val TAP_SLOP_DP = 10f
-        /** Shortest stroke, in the cell's 0-100 box, that is scored rather than taken as a tap. */
-        const val MIN_STROKE_BOX = 2f
         const val NO_BUTTON = 0
         const val BUTTON_STEP_DP = 36f
         const val HINT_BUTTON = 1

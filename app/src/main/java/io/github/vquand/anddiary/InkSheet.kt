@@ -587,6 +587,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     },
                     outlines = if (paired) outlines else null,
                     parts = parts,
+                    brushFamily = brushes.calligraphyFamily,
+                    brushColor = brushes.brushColor,
                 )
                 hanziDialog = shown
                 updateToolbar()
@@ -643,7 +645,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         shown = SongPracticeDialog.show(
             context = context,
             initial = initial,
-            brushFamily = brushes.softBrushFamily,
+            brushFamily = brushes.calligraphyFamily,
             brushColor = brushes.brushColor,
             onSave = { doc ->
                 saveSongAsync(targetDate, targetStore, itemId, exists, doc)
