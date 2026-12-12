@@ -164,11 +164,17 @@ internal data class LyricsHit(val id: Long, val title: String, val artist: Strin
 internal object LyricsHttp {
     private const val MAX_BODY_BYTES = 4 * 1024 * 1024
 
-    fun get(url: String, name: String, headers: Map<String, String> = emptyMap()): String {
+    fun get(
+        url: String,
+        name: String,
+        headers: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = 10_000,
+        readTimeoutMs: Int = 15_000,
+    ): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 15_000
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("User-Agent", "and-diary/${BuildConfig.VERSION_NAME}")
             conn.setRequestProperty("Accept", "application/json")
             for ((k, v) in headers) conn.setRequestProperty(k, v)
@@ -223,7 +229,7 @@ internal object LrclibClient {
 }
 
 /**
- * NetEase Cloud Music's keyless web endpoints, used only when LRCLIB has no usable hit.
+ * NetEase Cloud Music's keyless web endpoints, used only when LRCLIB has no usable hit or fails.
  * They are unofficial and may change or answer with an encrypted body outside China
  * (`abroad: true`); any answer that does not parse counts as no hits. Only the typed query
  * and the ids of its top hits are sent.
@@ -234,19 +240,34 @@ internal object NeteaseClient {
 
     /** Many uploads have no lyrics, so lyrics are fetched for this many top hits and the empty ones dropped. */
     private const val TOP_HITS = 6
+    private const val CONNECT_MS = 6_000
+    private const val READ_MS = 8_000
+    /** No new lyric fetch starts after this, so a slow network cannot hold the search for minutes. */
+    private const val BUDGET_MS = 30_000L
+
+    private fun get(url: String) = LyricsHttp.get(url, "NetEase", headers, CONNECT_MS, READ_MS)
+    private val instrumental = Regex("""^纯音乐[，,]?\s*请欣赏""")
 
     internal data class Song(val id: Long, val title: String, val artist: String)
 
     fun search(query: String, cancelled: () -> Boolean = { false }): List<LyricsHit> {
-        val songs = parseSearch(LyricsHttp.get("$BASE/search/get?type=1&limit=$TOP_HITS&s=" + URLEncoder.encode(query.trim(), "UTF-8"), "NetEase", headers))
+        val deadline = System.nanoTime() + BUDGET_MS * 1_000_000
+        val songs = parseSearch(get("$BASE/search/get?type=1&limit=$TOP_HITS&s=" + URLEncoder.encode(query.trim(), "UTF-8")))
         val hits = ArrayList<LyricsHit>()
         for (song in songs.take(TOP_HITS)) {
-            if (cancelled()) break
+            if (cancelled() || System.nanoTime() > deadline) break
             // One song's failure must not lose the others.
-            val lines = runCatching { parseLyric(LyricsHttp.get("$BASE/song/lyric?lv=1&id=${song.id}", "NetEase", headers)) }.getOrNull()
+            val lines = runCatching { parseLyric(get("$BASE/song/lyric?lv=1&id=${song.id}")) }.getOrNull()
             if (!lines.isNullOrEmpty()) hits.add(LyricsHit(song.id, song.title, song.artist, lines, "netease:${song.id}"))
         }
         return hits.distinctBy { Triple(it.title, it.artist, it.lines) }
+    }
+
+    /** The search result after a fallback: NetEase's hits, an error only when both sources failed, else no hits. */
+    fun merge(lrclib: Result<List<LyricsHit>>, netease: Result<List<LyricsHit>>): Result<List<LyricsHit>> = when {
+        netease.getOrNull()?.isNotEmpty() == true -> netease
+        lrclib.isFailure && netease.isFailure -> lrclib
+        else -> Result.success(emptyList())
     }
 
     fun parseSearch(body: String): List<Song> {
@@ -274,7 +295,7 @@ internal object NeteaseClient {
         val lrc = root.optJSONObject("lrc")?.text("lyric").orEmpty()
         // An instrumental has the placeholder line 纯音乐，请欣赏 ("instrumental, enjoy") instead of lyrics.
         return SongLyrics.clean(lrc.lineSequence().joinToString("\n") { jsonLine(it) ?: it })
-            .filterNot { it.startsWith("纯音乐") }
+            .filterNot { instrumental.containsMatchIn(it) }
     }
 
     /** NetEase puts credits as JSON lines (`{"t":0,"c":[{"tx":"作词: "},{"tx":"某人"}]}`); returns their text. */
@@ -721,14 +742,16 @@ internal object SongPracticeDialog {
                 status.setText(R.string.song_searching)
                 results.removeAllViews()
                 net.execute {
-                    var outcome = runCatching { LrclibClient.search(query) }
-                    // NetEase is asked only when LRCLIB answered and had nothing usable. If NetEase
-                    // fails too, LRCLIB's empty answer stands.
-                    val fallback = outcome.getOrNull()?.isEmpty() == true && !closed && mine == seq
+                    val lrclib = runCatching { LrclibClient.search(query) }
+                    var outcome = lrclib
+                    // NetEase is asked only when LRCLIB had nothing usable or could not be reached.
+                    // The search fails only when both fail; otherwise an empty answer stands.
+                    val fallback = lrclib.getOrNull()?.isEmpty() != false && !closed && mine == seq
                     if (fallback) {
                         main.post { if (!closed && mine == seq) status.setText(R.string.song_searching_netease) }
                         // Cancellation reads main-thread state without a lock; a stale read only costs a lyric fetch.
-                        outcome = Result.success(runCatching { NeteaseClient.search(query) { closed || mine != seq } }.getOrDefault(emptyList()))
+                        val netease = runCatching { NeteaseClient.search(query) { closed || mine != seq } }
+                        outcome = NeteaseClient.merge(lrclib, netease)
                     }
                     main.post {
                         if (closed || !dialog.isShowing || mine != seq) return@post

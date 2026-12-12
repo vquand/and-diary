@@ -89,9 +89,22 @@ class SongPracticeTests {
             "[01:30.00]ཁྱེད་རང་གི་སེམས་",
             "[02:32.70]བཀྲ་ཤིས་བདེ་ལེགས།",
             "[02:40.00]{尾声} 尘念",
+            "[02:50.00]纯音乐的梦",
         ).joinToString("\n")
         val body = JSONObject().put("lrc", JSONObject().put("version", 4).put("lyric", lyric)).put("code", 200).toString()
-        assertEquals(listOf("十年生死两茫茫", "不思量 自难忘", "{尾声} 尘念"), NeteaseClient.parseLyric(body))
+        assertEquals(listOf("十年生死两茫茫", "不思量 自难忘", "{尾声} 尘念", "纯音乐的梦"), NeteaseClient.parseLyric(body))
+    }
+
+    @Test
+    fun neteaseMergeFailsOnlyWhenBothSourcesFail() {
+        val hit = LyricsHit(1, "尘念", "大川", listOf("十年生死两茫茫"), "netease:1")
+        val down = Result.failure<List<LyricsHit>>(java.io.IOException("down"))
+        val none = Result.success(emptyList<LyricsHit>())
+        assertEquals(listOf(hit), NeteaseClient.merge(down, Result.success(listOf(hit))).getOrNull())
+        assertEquals(listOf(hit), NeteaseClient.merge(none, Result.success(listOf(hit))).getOrNull())
+        assertEquals(emptyList<LyricsHit>(), NeteaseClient.merge(none, down).getOrNull())
+        assertEquals(emptyList<LyricsHit>(), NeteaseClient.merge(down, none).getOrNull())
+        assertTrue(NeteaseClient.merge(down, down).isFailure)
     }
 
     @Test

@@ -47,7 +47,7 @@ The Gradle build compiles the Rust library for `aarch64-linux-android` and packa
 - A tablet is the layout this was designed for. A stylus is the way the page expects to be written: pressure comes through when the pen reports it, and an S Pen side button erases. Other Android styli that report themselves as a stylus can draw as well.
 - A finger scrolls the page. Enable **Finger** on the day toolbar to draw without a pen.
 
-The app creates no account. It uses the network only if you connect your own Cloudflare Worker under Settings > Cloud sync (`sync-worker/`), or when you search for a song in the optional Song plugin, which sends the typed query to lrclib.net and, only when lrclib.net has nothing, to music.163.com (NetEase Cloud Music). With neither in use it makes no requests. Saving a selection to Gallery uses the system photo library. The only storage permission is `WRITE_EXTERNAL_STORAGE`, and only through Android 9.
+The app creates no account. It uses the network only if you connect your own Cloudflare Worker under Settings > Cloud sync (`sync-worker/`), or when you search for a song in the optional Song plugin, which sends the typed query to lrclib.net and, only when lrclib.net has nothing or cannot be reached, to music.163.com (NetEase Cloud Music). With neither in use it makes no requests. Saving a selection to Gallery uses the system photo library. The only storage permission is `WRITE_EXTERNAL_STORAGE`, and only through Android 9.
 
 ## A short tour
 
