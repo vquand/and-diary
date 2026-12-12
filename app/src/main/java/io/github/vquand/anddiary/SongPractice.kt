@@ -243,7 +243,7 @@ internal object NeteaseClient {
     private const val CONNECT_MS = 6_000
     private const val READ_MS = 8_000
     /** No new lyric fetch starts after this, so a slow network cannot hold the search for minutes. */
-    private const val BUDGET_MS = 30_000L
+    private const val BUDGET_MS = 15_000L
 
     private fun get(url: String) = LyricsHttp.get(url, "NetEase", headers, CONNECT_MS, READ_MS)
     private val instrumental = Regex("""^纯音乐[，,]?\s*请欣赏""")
@@ -540,7 +540,7 @@ internal object SongPracticeDialog {
         // Not a fullscreen theme: the status bar stays, so the notification shade still opens.
         val dialog = Dialog(context, android.R.style.Theme_Material_Light_NoActionBar)
         var practice: SongPracticeView? = null
-        var closed = false
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
         var infoDialog: Dialog? = null
         // Set once openSong exists; the script toggle in showPractice reloads through it.
         var reopen: (SongDocument) -> Unit = {}
@@ -714,7 +714,7 @@ internal object SongPracticeDialog {
                 val decoded = runCatching { doc.ink.map { StrokeInputBatch.decode(it.inputs) } }.getOrNull()
                 main.post {
                     // dismiss() delivers its listener later; isShowing is already false.
-                    if (closed || !dialog.isShowing) return@post
+                    if (closed.get() || !dialog.isShowing) return@post
                     if (decoded == null || strokes == null || (chars.isNotEmpty() && strokes.isEmpty())) {
                         // Never open over ink we cannot read (the next save would drop it), nor save a
                         // song whose characters have no stroke data to practise.
@@ -738,11 +738,11 @@ internal object SongPracticeDialog {
             }
             val status = text(13f, palette.muted).apply { setText(R.string.song_search_note) }
             val results = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            var seq = 0
+            val seq = java.util.concurrent.atomic.AtomicInteger(0)
             fun runSearch() {
                 val query = input.text.toString().trim()
                 if (query.isEmpty()) return
-                val mine = ++seq
+                val mine = seq.incrementAndGet()
                 status.setText(R.string.song_searching)
                 results.removeAllViews()
                 net.execute {
@@ -750,15 +750,15 @@ internal object SongPracticeDialog {
                     var outcome = lrclib
                     // NetEase is asked only when LRCLIB had nothing usable or could not be reached.
                     // Without NetEase hits, an LRCLIB failure still reads as a failed search.
-                    val fallback = lrclib.getOrNull()?.isEmpty() != false && !closed && mine == seq
+                    val fallback = lrclib.getOrNull()?.isEmpty() != false && !closed.get() && mine == seq.get()
                     if (fallback) {
-                        main.post { if (!closed && mine == seq) status.setText(R.string.song_searching_netease) }
-                        // Cancellation reads main-thread state without a lock; a stale read only costs a lyric fetch.
-                        val netease = runCatching { NeteaseClient.search(query) { closed || mine != seq } }
+                        main.post { if (!closed.get() && mine == seq.get()) status.setText(R.string.song_searching_netease) }
+                        // Atomics: the search thread must see the dialog closing or a newer search.
+                        val netease = runCatching { NeteaseClient.search(query) { closed.get() || mine != seq.get() } }
                         outcome = NeteaseClient.merge(lrclib, netease)
                     }
                     main.post {
-                        if (closed || !dialog.isShowing || mine != seq) return@post
+                        if (closed.get() || !dialog.isShowing || mine != seq.get()) return@post
                         val hits = outcome.getOrNull()
                         when {
                             hits == null -> status.setText(R.string.song_search_failed)
@@ -822,7 +822,7 @@ internal object SongPracticeDialog {
         reopen = { openSong(it, saveNow = false) }
         if (initial == null) showSearch() else openSong(initial, saveNow = false)
         dialog.setOnDismissListener {
-            closed = true
+            closed.set(true)
             infoDialog?.dismiss()
             practice?.let { view ->
                 view.stopHint()
