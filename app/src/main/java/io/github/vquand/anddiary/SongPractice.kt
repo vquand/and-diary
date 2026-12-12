@@ -263,10 +263,14 @@ internal object NeteaseClient {
         return hits.distinctBy { Triple(it.title, it.artist, it.lines) }
     }
 
-    /** The search result after a fallback: NetEase's hits, an error only when both sources failed, else no hits. */
+    /**
+     * The search result after a fallback: NetEase's hits when it has any. Otherwise LRCLIB's own
+     * failure stands, since abroad NetEase answers "no hits" and an LRCLIB outage must not look
+     * like a missing song; else no hits.
+     */
     fun merge(lrclib: Result<List<LyricsHit>>, netease: Result<List<LyricsHit>>): Result<List<LyricsHit>> = when {
         netease.getOrNull()?.isNotEmpty() == true -> netease
-        lrclib.isFailure && netease.isFailure -> lrclib
+        lrclib.isFailure -> lrclib
         else -> Result.success(emptyList())
     }
 
@@ -745,7 +749,7 @@ internal object SongPracticeDialog {
                     val lrclib = runCatching { LrclibClient.search(query) }
                     var outcome = lrclib
                     // NetEase is asked only when LRCLIB had nothing usable or could not be reached.
-                    // The search fails only when both fail; otherwise an empty answer stands.
+                    // Without NetEase hits, an LRCLIB failure still reads as a failed search.
                     val fallback = lrclib.getOrNull()?.isEmpty() != false && !closed && mine == seq
                     if (fallback) {
                         main.post { if (!closed && mine == seq) status.setText(R.string.song_searching_netease) }

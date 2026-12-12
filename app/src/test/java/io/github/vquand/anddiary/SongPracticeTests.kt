@@ -96,14 +96,14 @@ class SongPracticeTests {
     }
 
     @Test
-    fun neteaseMergeFailsOnlyWhenBothSourcesFail() {
+    fun neteaseMergeKeepsLrclibFailureWithoutNeteaseHits() {
         val hit = LyricsHit(1, "尘念", "大川", listOf("十年生死两茫茫"), "netease:1")
         val down = Result.failure<List<LyricsHit>>(java.io.IOException("down"))
         val none = Result.success(emptyList<LyricsHit>())
         assertEquals(listOf(hit), NeteaseClient.merge(down, Result.success(listOf(hit))).getOrNull())
         assertEquals(listOf(hit), NeteaseClient.merge(none, Result.success(listOf(hit))).getOrNull())
         assertEquals(emptyList<LyricsHit>(), NeteaseClient.merge(none, down).getOrNull())
-        assertEquals(emptyList<LyricsHit>(), NeteaseClient.merge(down, none).getOrNull())
+        assertTrue(NeteaseClient.merge(down, none).isFailure)
         assertTrue(NeteaseClient.merge(down, down).isFailure)
     }
 
