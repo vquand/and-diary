@@ -2,6 +2,7 @@ package io.github.vquand.anddiary
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 import java.io.File
 import java.util.zip.GZIPInputStream
@@ -49,6 +50,55 @@ class SongPracticeTests {
         val hits = LrclibClient.parseSearch(body)
         assertEquals(listOf(1L, 3L), hits.map { it.id })
         assertEquals(listOf("难解"), hits[1].lines)
+    }
+
+    @Test
+    fun neteaseParseSearchReadsSongsAndArtists() {
+        val body = """
+            {"result":{"songs":[
+              {"id":3384325017,"name":"尘念（十年生死两茫茫）","artists":[{"id":1,"name":"大川"}],"album":{"name":"尘念"}},
+              {"id":3402918239,"name":"尘念","artists":[{"name":"秋秋"},{"name":"陈予恩"}]},
+              {"id":0,"name":"broken"},
+              {"id":5,"name":"No artists"}
+            ],"hasMore":true,"songCount":315},"code":200}
+        """.trimIndent()
+        val songs = NeteaseClient.parseSearch(body)
+        assertEquals(listOf(3384325017L, 3402918239L, 5L), songs.map { it.id })
+        assertEquals("大川", songs[0].artist)
+        assertEquals("秋秋, 陈予恩", songs[1].artist)
+        assertEquals("", songs[2].artist)
+    }
+
+    @Test
+    fun neteaseParseSearchTreatsAbroadAndErrorsAsNoHits() {
+        assertEquals(emptyList<NeteaseClient.Song>(), NeteaseClient.parseSearch("""{"result":"9f2a0c...","code":200,"abroad":true}"""))
+        assertEquals(emptyList<NeteaseClient.Song>(), NeteaseClient.parseSearch("""{"code":-460,"message":"Cheating"}"""))
+        assertEquals(emptyList<NeteaseClient.Song>(), NeteaseClient.parseSearch("<html>captive portal</html>"))
+        assertEquals(emptyList<NeteaseClient.Song>(), NeteaseClient.parseSearch("""{"result":{"songCount":0},"code":200}"""))
+    }
+
+    @Test
+    fun neteaseParseLyricCleansLrcAndDropsTibetanAndCredits() {
+        val lyric = listOf(
+            "[ti:尘念]",
+            "[by:某人]",
+            """{"t":0,"c":[{"tx":"作词: "},{"tx":"某人"}]}""",
+            """{"t":1000,"c":[{"tx":"作曲: "},{"tx":"某人"}]}""",
+            "[00:12.345]十年生死两茫茫",
+            "[00:15.10][01:15.10]不思量 自难忘",
+            "[01:30.00]ཁྱེད་རང་གི་སེམས་",
+            "[02:32.70]བཀྲ་ཤིས་བདེ་ལེགས།",
+            "[02:40.00]{尾声} 尘念",
+        ).joinToString("\n")
+        val body = JSONObject().put("lrc", JSONObject().put("version", 4).put("lyric", lyric)).put("code", 200).toString()
+        assertEquals(listOf("十年生死两茫茫", "不思量 自难忘", "{尾声} 尘念"), NeteaseClient.parseLyric(body))
+    }
+
+    @Test
+    fun neteaseParseLyricIsEmptyWithoutLyrics() {
+        assertEquals(emptyList<String>(), NeteaseClient.parseLyric("""{"lrc":{"version":1,"lyric":""},"code":200}"""))
+        assertEquals(emptyList<String>(), NeteaseClient.parseLyric("""{"nolyric":true,"code":200}"""))
+        assertEquals(emptyList<String>(), NeteaseClient.parseLyric("""{"lrc":{"lyric":"[00:01.00]纯音乐，请欣赏"},"code":200}"""))
     }
 
     @Test

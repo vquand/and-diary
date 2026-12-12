@@ -158,28 +158,21 @@ internal class HanziInfo(val readings: Map<String, List<String>>, val meaning: S
     }
 }
 
-internal data class LyricsHit(val id: Long, val title: String, val artist: String, val lines: List<String>)
+internal data class LyricsHit(val id: Long, val title: String, val artist: String, val lines: List<String>, val source: String = "lrclib:$id")
 
-/**
- * LRCLIB (https://lrclib.net) is a free, open lyrics API with no key. Only the typed query
- * leaves the device; nothing about the diary is sent.
- */
-internal object LrclibClient {
-    private const val ENDPOINT = "https://lrclib.net/api/search?q="
+/** Bounded GET shared by the lyrics clients. */
+internal object LyricsHttp {
     private const val MAX_BODY_BYTES = 4 * 1024 * 1024
 
-    /** optString maps JSON null to the text "null". */
-    private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key)
-
-    fun search(query: String): List<LyricsHit> {
-        val url = URL(ENDPOINT + URLEncoder.encode(query.trim(), "UTF-8"))
-        val conn = url.openConnection() as HttpURLConnection
+    fun get(url: String, name: String, headers: Map<String, String> = emptyMap()): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 15_000
             conn.setRequestProperty("User-Agent", "and-diary/${BuildConfig.VERSION_NAME}")
             conn.setRequestProperty("Accept", "application/json")
-            if (conn.responseCode != 200) throw IOException("LRCLIB HTTP ${conn.responseCode}")
+            for ((k, v) in headers) conn.setRequestProperty(k, v)
+            if (conn.responseCode != 200) throw IOException("$name HTTP ${conn.responseCode}")
             val bytes = conn.inputStream.use { input ->
                 // A captive portal or broken proxy must not make the app buffer an unbounded body.
                 val buf = java.io.ByteArrayOutputStream()
@@ -188,15 +181,29 @@ internal object LrclibClient {
                     val n = input.read(chunk)
                     if (n < 0) break
                     buf.write(chunk, 0, n)
-                    if (buf.size() > MAX_BODY_BYTES) throw IOException("LRCLIB response too large")
+                    if (buf.size() > MAX_BODY_BYTES) throw IOException("$name response too large")
                 }
                 buf.toByteArray()
             }
-            return parseSearch(String(bytes, Charsets.UTF_8))
+            return String(bytes, Charsets.UTF_8)
         } finally {
             conn.disconnect()
         }
     }
+}
+
+/** optString maps JSON null to the text "null". */
+private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key)
+
+/**
+ * LRCLIB (https://lrclib.net) is a free, open lyrics API with no key. Only the typed query
+ * leaves the device; nothing about the diary is sent.
+ */
+internal object LrclibClient {
+    private const val ENDPOINT = "https://lrclib.net/api/search?q="
+
+    fun search(query: String): List<LyricsHit> =
+        parseSearch(LyricsHttp.get(ENDPOINT + URLEncoder.encode(query.trim(), "UTF-8"), "LRCLIB"))
 
     fun parseSearch(body: String): List<LyricsHit> {
         val arr = JSONArray(body)
@@ -215,8 +222,75 @@ internal object LrclibClient {
     }
 }
 
+/**
+ * NetEase Cloud Music's keyless web endpoints, used only when LRCLIB has no usable hit.
+ * They are unofficial and may change or answer with an encrypted body outside China
+ * (`abroad: true`); any answer that does not parse counts as no hits. Only the typed query
+ * and the ids of its top hits are sent.
+ */
+internal object NeteaseClient {
+    private const val BASE = "https://music.163.com/api"
+    private val headers = mapOf("Referer" to "https://music.163.com/")
+
+    /** Many uploads have no lyrics, so lyrics are fetched for this many top hits and the empty ones dropped. */
+    private const val TOP_HITS = 6
+
+    internal data class Song(val id: Long, val title: String, val artist: String)
+
+    fun search(query: String, cancelled: () -> Boolean = { false }): List<LyricsHit> {
+        val songs = parseSearch(LyricsHttp.get("$BASE/search/get?type=1&limit=$TOP_HITS&s=" + URLEncoder.encode(query.trim(), "UTF-8"), "NetEase", headers))
+        val hits = ArrayList<LyricsHit>()
+        for (song in songs.take(TOP_HITS)) {
+            if (cancelled()) break
+            // One song's failure must not lose the others.
+            val lines = runCatching { parseLyric(LyricsHttp.get("$BASE/song/lyric?lv=1&id=${song.id}", "NetEase", headers)) }.getOrNull()
+            if (!lines.isNullOrEmpty()) hits.add(LyricsHit(song.id, song.title, song.artist, lines, "netease:${song.id}"))
+        }
+        return hits.distinctBy { Triple(it.title, it.artist, it.lines) }
+    }
+
+    fun parseSearch(body: String): List<Song> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        if (root.optInt("code") != 200) return emptyList()
+        // Abroad, `result` is an encrypted string instead of an object.
+        val songs = root.optJSONObject("result")?.optJSONArray("songs") ?: return emptyList()
+        val out = ArrayList<Song>()
+        for (i in 0 until songs.length()) {
+            val obj = songs.optJSONObject(i) ?: continue
+            val id = obj.optLong("id")
+            if (id <= 0) continue
+            val artists = obj.optJSONArray("artists")
+            val names = (0 until (artists?.length() ?: 0)).mapNotNull { j ->
+                artists?.optJSONObject(j)?.text("name")?.takeIf { it.isNotBlank() }
+            }
+            out.add(Song(id, obj.text("name"), names.joinToString(", ")))
+        }
+        return out
+    }
+
+    /** `lrc.lyric` cleaned to Han lines; empty when the upload has none. */
+    fun parseLyric(body: String): List<String> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val lrc = root.optJSONObject("lrc")?.text("lyric").orEmpty()
+        // An instrumental has the placeholder line 纯音乐，请欣赏 ("instrumental, enjoy") instead of lyrics.
+        return SongLyrics.clean(lrc.lineSequence().joinToString("\n") { jsonLine(it) ?: it })
+            .filterNot { it.startsWith("纯音乐") }
+    }
+
+    /** NetEase puts credits as JSON lines (`{"t":0,"c":[{"tx":"作词: "},{"tx":"某人"}]}`); returns their text. */
+    private fun jsonLine(line: String): String? {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("{")) return null
+        val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+        val parts = obj.optJSONArray("c") ?: return ""
+        return (0 until parts.length()).joinToString("") { parts.optJSONObject(it)?.text("tx").orEmpty() }
+    }
+}
+
 internal object SongLyrics {
     private val timestamp = Regex("""\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?]""")
+    /** LRC ID tags (`[ti:尘念]`, `[by:某人]`) carry metadata, not lyrics. */
+    private val idTag = Regex("""^\[(?:ti|ar|al|au|by|re|ve|tool|length|offset|kana|#)\s*:[^\]]*]$""", RegexOption.IGNORE_CASE)
     private val whitespace = Regex("""[\s\p{Zs}]+""")
 
     fun isHan(c: Char): Boolean = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
@@ -228,12 +302,12 @@ internal object SongLyrics {
     private val speaker = Regex("""^(男|女|合|男女|女男|合唱|齐|男声|女声)$""")
 
     /**
-     * Drops LRC timestamps, credit lines (`作词：…`, `Guitar:…`), and lines without any Han character.
+     * Drops LRC timestamps and ID tags, credit lines (`作词：…`, `Guitar:…`), and lines without any Han character.
      * Duet speaker labels (`男：…`) are stripped; other lines with a colon (`我说：…`) are lyrics.
      */
     fun clean(text: String): List<String> =
         text.lineSequence()
-            .map { timestamp.replace(it, "").replace(whitespace, " ").trim() }
+            .map { if (idTag.matches(it.trim())) "" else timestamp.replace(it, "").replace(whitespace, " ").trim() }
             .mapNotNull { line ->
                 val colon = line.indexOfFirst { it == ':' || it == '：' }
                 if (colon < 0) return@mapNotNull line
@@ -647,13 +721,22 @@ internal object SongPracticeDialog {
                 status.setText(R.string.song_searching)
                 results.removeAllViews()
                 net.execute {
-                    val outcome = runCatching { LrclibClient.search(query) }
+                    var outcome = runCatching { LrclibClient.search(query) }
+                    // NetEase is asked only when LRCLIB answered and had nothing usable. If NetEase
+                    // fails too, LRCLIB's empty answer stands.
+                    val fallback = outcome.getOrNull()?.isEmpty() == true && !closed && mine == seq
+                    if (fallback) {
+                        main.post { if (!closed && mine == seq) status.setText(R.string.song_searching_netease) }
+                        // Cancellation reads main-thread state without a lock; a stale read only costs a lyric fetch.
+                        outcome = Result.success(runCatching { NeteaseClient.search(query) { closed || mine != seq } }.getOrDefault(emptyList()))
+                    }
                     main.post {
                         if (closed || !dialog.isShowing || mine != seq) return@post
                         val hits = outcome.getOrNull()
                         when {
                             hits == null -> status.setText(R.string.song_search_failed)
                             hits.isEmpty() -> status.setText(R.string.song_no_results)
+                            fallback -> status.text = context.getString(R.string.song_results_netease, hits.size)
                             else -> status.text = context.getString(R.string.song_results, hits.size)
                         }
                         for (hit in hits.orEmpty()) {
@@ -677,7 +760,7 @@ internal object SongPracticeDialog {
                                     ellipsize = TextUtils.TruncateAt.END
                                 })
                                 setOnClickListener {
-                                    openSong(SongDocument(hit.title, hit.artist, "lrclib:${hit.id}", hit.lines), saveNow = true, simplify = true)
+                                    openSong(SongDocument(hit.title, hit.artist, hit.source, hit.lines), saveNow = true, simplify = true)
                                 }
                             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                                 bottomMargin = dp(8)
