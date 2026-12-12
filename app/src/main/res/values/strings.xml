@@ -41,11 +41,13 @@
     <string name="song_close">Close song practice</string>
     <string name="song_search">Search</string>
     <string name="song_search_hint">Song title or artist, e.g. 壁上观</string>
-    <string name="song_search_note">Lyrics come from lrclib.net. Only what you type here is sent.</string>
+    <string name="song_search_note">Lyrics come from lrclib.net, or from music.163.com (NetEase) when lrclib.net has none or cannot be reached. Only what you type here is sent.</string>
     <string name="song_searching">Searching…</string>
+    <string name="song_searching_netease">Nothing from lrclib.net. Searching NetEase…</string>
     <string name="song_search_failed">Search failed. Check the connection and try again.</string>
     <string name="song_no_results">No songs with Chinese lyrics found.</string>
     <string name="song_results">Results: %1$d</string>
+    <string name="song_results_netease">Results from NetEase: %1$d</string>
     <string name="song_to_traditional">繁體</string>
     <string name="song_to_simplified">简体</string>
     <string name="song_switch_script">Switch</string>
