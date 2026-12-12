@@ -65,6 +65,9 @@ internal object HanziStrokeMatcher {
         return out
     }
 
+    /** Shortest stroke, in the 0-100 box, that is scored rather than taken as a tap. */
+    const val MIN_STROKE_BOX = 2f
+
     fun polylineLength(points: List<Pair<Float, Float>>): Float {
         var sum = 0f
         for (i in 1 until points.size) sum += dist(points[i - 1], points[i])

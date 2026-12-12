@@ -19,7 +19,13 @@ import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import kotlin.math.hypot
+import androidx.ink.brush.Brush
+import androidx.ink.brush.BrushFamily
+import androidx.ink.brush.InputToolType
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.MutableStrokeInputBatch
+import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInput
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -35,7 +41,11 @@ internal object HanziPracticeDialog {
         outlines: List<android.graphics.Path>? = null,
         // Components and etymology; its stroke indices follow [outlines].
         parts: HanziParts? = null,
+        // Practice ink family and colour; sized to the grid when writing starts.
+        brushFamily: BrushFamily? = null,
+        brushColor: Int = 0xff272320.toInt(),
     ): Dialog {
+        require(!practice || brushFamily != null) { "practice needs a brush" }
         val density = context.resources.displayMetrics.density
         val dp = { v: Int -> (v * density).roundToInt() }
 
@@ -71,6 +81,8 @@ internal object HanziPracticeDialog {
             practice = practice,
             outlines = outlines?.takeIf { it.size == word.strokes.size },
             strokeColors = parts?.let { roleColors(it, word.strokes.size) },
+            brushFamily = brushFamily,
+            brushColor = brushColor,
         )
 
         // Header: character + pinyin / Hán-Việt / meaning + close
@@ -151,13 +163,19 @@ internal object HanziPracticeDialog {
         return Dialog(context).apply {
             dialogRef = this
             // Scrolls when the component list makes the card taller than the screen.
-            val scroll = ScrollView(context).apply {
+            val scroll = (if (practice) PalmScrollView(context, canvasView) else ScrollView(context)).apply {
                 isVerticalScrollBarEnabled = false
                 addView(root)
             }
+            if (practice) {
+                // Without splitting, a palm landing while the pen writes goes to the grid (which ignores it), not a button.
+                scroll.isMotionEventSplittingEnabled = false
+                root.isMotionEventSplittingEnabled = false
+            }
             setContentView(scroll, ViewGroup.LayoutParams(dp(348), ViewGroup.LayoutParams.WRAP_CONTENT))
             window?.setBackgroundDrawableResource(android.R.color.transparent)
-            setCanceledOnTouchOutside(true)
+            // A palm resting outside the card while writing must not close it; the info card still closes on a tap.
+            setCanceledOnTouchOutside(!practice)
             setOnDismissListener {
                 canvasView.stopAnimations()
                 onDismiss()
@@ -291,6 +309,64 @@ internal object HanziPracticeDialog {
     private const val COLOR_SOUND = 0xff1f5fbf.toInt()
 }
 
+/**
+ * The practice card's scroller. A palm that lands beside the grid neither scrolls the card nor presses
+ * its buttons: its whole touch stream goes to the grid, which ignores the palm and still takes a pen
+ * that lands with it. Pen hover and touches anywhere on the card feed the grid's [PalmGuard].
+ */
+@SuppressLint("ViewConstructor")
+private class PalmScrollView(context: Context, private val canvas: HanziPracticeCanvas) : ScrollView(context) {
+    private var toCanvas = false
+    private var downOverGrid = false
+    private var dx = 0f
+    private var dy = 0f
+    private val here = IntArray(2)
+    private val there = IntArray(2)
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        canvas.palmGuard.track(event)
+        return super.dispatchHoverEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        canvas.palmGuard.track(event)
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            // The card cannot scroll under a stream the grid holds, so the offset is taken once.
+            gridOffset()
+            val x = event.x + dx
+            val y = event.y + dy
+            downOverGrid = x >= 0f && y >= 0f && x < canvas.width && y < canvas.height
+            toCanvas = !downOverGrid && canvas.palmGuard.isPalm(event, 0)
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN && !toCanvas && !downOverGrid &&
+            event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_STYLUS
+        ) {
+            // A hand not yet taken for a palm holds a button or the padding; the pen landing now writes
+            // on the grid instead of joining that stream, and the button or scroll is cancelled.
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            gridOffset()
+            toCanvas = true
+        }
+        if (!toCanvas) return super.dispatchTouchEvent(event)
+        val local = MotionEvent.obtain(event)
+        local.offsetLocation(dx, dy)
+        canvas.dispatchTouchEvent(local)
+        local.recycle()
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) toCanvas = false
+        return true
+    }
+
+    private fun gridOffset() {
+        getLocationOnScreen(here)
+        canvas.getLocationOnScreen(there)
+        dx = (here[0] - there[0]).toFloat()
+        dy = (here[1] - there[1]).toFloat()
+    }
+}
+
 @SuppressLint("ViewConstructor")
 private class HanziPracticeCanvas(
     context: Context,
@@ -301,6 +377,8 @@ private class HanziPracticeCanvas(
     private val outlines: List<Path>?,
     // Per stroke, a component's role colour (0 keeps the default); applies to the filled outlines.
     strokeColors: IntArray? = null,
+    private val brushFamily: BrushFamily? = null,
+    private val brushColor: Int = 0,
 ) : View(context) {
     private val guideFill = HanziGlyph.fillPaint(0xffe2d9c8.toInt())
     private val inkFill = HanziGlyph.fillPaint(0xff272320.toInt())
@@ -333,6 +411,23 @@ private class HanziPracticeCanvas(
     private val strokeScores = mutableListOf<Int>()
     private val activePoints = mutableListOf<Pair<Float, Float>>()
 
+    // The writer's own brush strokes in view pixels (drawn unscaled, so edges stay crisp): one per matched stroke, then the live one.
+    // 9% of the grid, the Song lane's 9 units in its 0–100 cell box.
+    private val brush: Brush? by lazy {
+        brushFamily?.let { Brush.createWithColorIntArgb(it, brushColor, width * 0.09f, 0.25f) }
+    }
+    private val renderer = CanvasStrokeRenderer.create()
+    private val identity = android.graphics.Matrix()
+    private val inkStrokes = mutableListOf<Stroke>()
+    private var live: MutableStrokeInputBatch? = null
+    private var liveStroke: Stroke? = null
+    private val scratch = StrokeInput()
+    private var activeId = -1
+    private var downTime = 0L
+    private var lastElapsed = 0L
+    val palmGuard = PalmGuard(density)
+    private val dwell = InkDwell(radius = 2f * density)
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xfffffdf7.toInt()
         style = Paint.Style.FILL
@@ -361,13 +456,6 @@ private class HanziPracticeCanvas(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         strokeWidth = 10f * density
-    }
-    private val activeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xff283948.toInt()
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        strokeWidth = 9f * density
     }
     private val accentStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xff984631.toInt()
@@ -404,7 +492,8 @@ private class HanziPracticeCanvas(
         stopAnimations()
         matchedCount = 0
         strokeScores.clear()
-        activePoints.clear()
+        inkStrokes.clear()
+        clearLive()
         onStatus("Write stroke 1 of ${word.strokes.size}", false)
         invalidate()
     }
@@ -518,14 +607,8 @@ private class HanziPracticeCanvas(
             return
         }
 
-        // Practice mode: draw matched strokes
-        if (outlines != null) {
-            inBox(canvas) { for (i in 0 until matchedCount) canvas.drawPath(outlines[i], ink(i)) }
-        } else {
-            for (i in 0 until matchedCount) {
-                drawNormalizedStroke(canvas, word.strokes[i], 1f, inkStrokePaint, drawTip = false)
-            }
-        }
+        // Practice mode: the writer's matched brush strokes
+        for (s in inkStrokes) renderer.draw(canvas, s, identity)
 
         // Optional hint stroke
         if (hintStrokeIndex in word.strokes.indices) {
@@ -544,14 +627,7 @@ private class HanziPracticeCanvas(
         }
 
         // Live user stroke
-        if (activePoints.size >= 2) {
-            drawPath.reset()
-            drawPath.moveTo(activePoints[0].first / 100f * w, activePoints[0].second / 100f * h)
-            for (i in 1 until activePoints.size) {
-                drawPath.lineTo(activePoints[i].first / 100f * w, activePoints[i].second / 100f * h)
-            }
-            canvas.drawPath(drawPath, activeStrokePaint)
-        }
+        liveStroke?.let { renderer.draw(canvas, it, identity) }
 
         // Completion vermilion seal stamp
         if (matchedCount >= word.strokes.size && word.strokes.isNotEmpty()) {
@@ -567,50 +643,113 @@ private class HanziPracticeCanvas(
         }
     }
 
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        palmGuard.track(event)
+        return super.dispatchHoverEvent(event)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!practice || width <= 0 || height <= 0) return false
-        val nx = (event.x / width.toFloat() * 100f).coerceIn(0f, 100f)
-        val ny = (event.y / height.toFloat() * 100f).coerceIn(0f, 100f)
-
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                // The card sits in a ScrollView; keep vertical strokes from scrolling it.
-                parent?.requestDisallowInterceptTouchEvent(true)
-                if (animProgress >= 0f) stopAnimations()
-                if (matchedCount >= word.strokes.size) {
-                    resetPractice()
+        if (!practice || brushFamily == null || width <= 0 || height <= 0) return false
+        palmGuard.track(event)
+        val index = event.actionIndex
+        // Side-button strokes arrive as Samsung's 211-214 actions.
+        val action = SamsungPen.action(event)
+        // The card sits in a ScrollView; keep strokes, and a palm resting before the pen lands, from scrolling it.
+        if (action == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        when (action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val tool = event.getToolType(index)
+                val stylus = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_MOUSE
+                // One writer at a time; a pen landing beside a resting finger takes over, a palm or the pen's eraser end never writes.
+                if (tool != MotionEvent.TOOL_TYPE_ERASER && (stylus || activeId == -1 && !palmGuard.isPalm(event, index))) {
+                    if (animProgress >= 0f) stopAnimations()
+                    clearLive()
+                    activeId = event.getPointerId(index)
+                    downTime = event.eventTime
+                    live = MutableStrokeInputBatch()
+                    dwell.reset()
+                    addSamples(event, index, if (stylus) InputToolType.STYLUS else InputToolType.TOUCH)
                 }
-                activePoints.clear()
-                activePoints.add(nx to ny)
-                invalidate()
             }
 
             MotionEvent.ACTION_MOVE -> {
-                val last = activePoints.lastOrNull()
-                if (last == null || hypot((nx - last.first).toDouble(), (ny - last.second).toDouble()) >= 1.2) {
-                    activePoints.add(nx to ny)
-                    invalidate()
+                val i = event.findPointerIndex(activeId)
+                if (i >= 0) addSamples(event, i, toolOf(event, i))
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(index) == activeId) {
+                    // The system cancelled this pointer (a palm or accidental touch): drop it, never score it.
+                    val canceled = android.os.Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0
+                    if (!canceled) {
+                        val tool = toolOf(event, index)
+                        addSamples(event, index, tool)
+                        live?.let { batch ->
+                            dwell.settle { x, y, t, p ->
+                                scratch.update(x, y, t, tool, StrokeInput.NO_STROKE_UNIT_LENGTH, p, StrokeInput.NO_TILT, StrokeInput.NO_ORIENTATION)
+                                runCatching { batch.add(scratch) }
+                            }
+                            if (!batch.isEmpty()) liveStroke = Stroke(brush ?: return@let, batch.toImmutable())
+                        }
+                        val points = activePoints.toList()
+                        val stroke = liveStroke
+                        // A still tap is not a stroke: never score it or keep its dot (same floor as the Song lanes).
+                        val drawn = HanziStrokeMatcher.polylineLength(points) >= HanziStrokeMatcher.MIN_STROKE_BOX
+                        // A finished character starts over only for a real stroke, so a stray tap keeps it.
+                        if (drawn && matchedCount >= word.strokes.size) resetPractice()
+                        if (drawn && evaluateStroke(points) && stroke != null) inkStrokes.add(stroke)
+                    }
+                    clearLive()
                 }
             }
 
-            MotionEvent.ACTION_UP -> {
-                activePoints.add(nx to ny)
-                evaluateStroke(activePoints.toList())
-                activePoints.clear()
-                invalidate()
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                activePoints.clear()
-                invalidate()
-            }
+            MotionEvent.ACTION_CANCEL -> clearLive()
         }
+        invalidate()
         return true
     }
 
-    private fun evaluateStroke(userRaw: List<Pair<Float, Float>>) {
-        if (matchedCount >= word.strokes.size) return
+    private fun toolOf(event: MotionEvent, index: Int) = when (event.getToolType(index)) {
+        MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.STYLUS
+        else -> InputToolType.TOUCH
+    }
+
+    private fun clearLive() {
+        activeId = -1
+        live = null
+        liveStroke = null
+        activePoints.clear()
+    }
+
+    /** Adds the pointer's samples (with pressure) to the live brush stroke (view pixels) and the matcher's 0–100 points. */
+    private fun addSamples(event: MotionEvent, pointer: Int, tool: InputToolType) {
+        val batch = live ?: return
+        val brush = brush ?: return
+        for (h in 0..event.historySize) {
+            val past = h < event.historySize
+            val x = if (past) event.getHistoricalX(pointer, h) else event.getX(pointer)
+            val y = if (past) event.getHistoricalY(pointer, h) else event.getY(pointer)
+            val t = (if (past) event.getHistoricalEventTime(h) else event.eventTime) - downTime
+            // A finger reports no real pressure; give it a mid weight so a held finger can still pool ink.
+            val raw = if (tool == InputToolType.TOUCH) 0.5f else if (past) event.getHistoricalPressure(pointer, h) else event.getPressure(pointer)
+            val p = dwell.pressure(x, y, t, raw.coerceIn(0f, 1f))
+            val nx = (x / width * 100f).coerceIn(0f, 100f)
+            val ny = (y / height * 100f).coerceIn(0f, 100f)
+            val last = activePoints.lastOrNull()
+            if (last != null && LassoGeometry.isDuplicateStrokeSample(last.first, last.second, lastElapsed, nx, ny, t)) continue
+            scratch.update(x, y, t, tool, StrokeInput.NO_STROKE_UNIT_LENGTH, p, StrokeInput.NO_TILT, StrokeInput.NO_ORIENTATION)
+            runCatching { batch.add(scratch) }.onSuccess {
+                activePoints.add(nx to ny)
+                lastElapsed = t
+            }
+        }
+        liveStroke = if (batch.isEmpty()) null else Stroke(brush, batch.toImmutable())
+    }
+
+    /** Scores [userRaw] against the next expected stroke; true when it matched. */
+    private fun evaluateStroke(userRaw: List<Pair<Float, Float>>): Boolean {
+        if (matchedCount >= word.strokes.size) return false
         val expected = word.strokes[matchedCount]
         val score = HanziStrokeMatcher.matchScore(userRaw, expected)
         if (score != null) {
@@ -622,10 +761,11 @@ private class HanziPracticeCanvas(
                 onCompleted(avg)
             }
             updatePracticePrompt()
-        } else {
-            onStatus("Stroke ${matchedCount + 1} didn't match — follow the red hint", true)
-            playHint()
+            return true
         }
+        onStatus("Stroke ${matchedCount + 1} didn't match — follow the red hint", true)
+        playHint()
+        return false
     }
 
     private fun updatePracticePrompt() {
