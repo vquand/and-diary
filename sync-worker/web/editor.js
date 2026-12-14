@@ -412,6 +412,12 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   let failed = false;
   let version = 0; // bumped by every change
   let savedVersion = 0; // the version the server has
+  function halt() {
+    stopped = true;
+    pending = false;
+    clearTimeout(saveTimer);
+  }
+
   function scheduleSave() {
     version++;
     clearTimeout(saveTimer);
@@ -475,19 +481,17 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
         status.textContent = savedVersion === version ? "Saved" : "Unsaved changes";
       } catch (error) {
         if (error instanceof AuthError || error instanceof ConflictError) {
-          stopped = true;
-          pending = false;
-          clearTimeout(saveTimer);
+          halt();
           return error instanceof AuthError ? onAuth() : onConflict(error.day);
         }
         failed = true;
         status.textContent = `Not saved: ${error.message}`;
       } finally {
+        // After a failure the next change (or flush) tries again; chaining here could loop forever offline.
+        const again = pending && !stopped && !failed;
         saving = null;
-        if (pending && !stopped) {
-          pending = false;
-          save();
-        }
+        pending = false;
+        if (again) save();
       }
     })();
     return saving;
@@ -989,7 +993,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   function deleteSelection() {
     if (!sel) return;
     const next = {
-      strokes: state.strokes.filter((_, i) => !sel.strokes.has(i)),
+      strokes: sel.strokes.size ? state.strokes.filter((_, i) => !sel.strokes.has(i)) : state.strokes,
       items: state.items.filter((it) => !sel.items.has(it.id)),
     };
     const ink = sel.strokes.size > 0;
@@ -1062,7 +1066,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
           renderOverlay();
           return;
         }
-        const strokes = state.strokes.map((s, i) => (sel.strokes.has(i) ? transformedStroke(s) : s));
+        const strokes = sel.strokes.size ? state.strokes.map((s, i) => (sel.strokes.has(i) ? transformedStroke(s) : s)) : state.strokes;
         const items = state.items.map((it) => (sel.items.has(it.id) ? transformedItem(it) : it));
         commit({ strokes, items }, { ink: sel.strokes.size > 0 });
       },
@@ -1349,7 +1353,11 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       if (disposed || stopped) return; // left the page while it uploaded
       addItem(item);
     } catch (error) {
-      if (error instanceof AuthError) return onAuth();
+      if (disposed || stopped) return;
+      if (error instanceof AuthError) {
+        halt();
+        return onAuth();
+      }
       status.textContent = `Could not add ${file.name}: ${error.message}`;
     }
   });
@@ -1454,10 +1462,12 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       finishText?.(true);
       clearTimeout(saveTimer);
       while (!stopped && savedVersion < version) {
-        await save();
+        await (saving ?? save()); // an in-flight save first, then one with every later change
         if (failed) break;
       }
     },
+    /** Never saves again (signed out). */
+    stop: halt,
     dispose() {
       finishText?.(true); // the box is still on the page, so its size can be measured
       disposed = true;

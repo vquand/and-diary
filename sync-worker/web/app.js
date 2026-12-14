@@ -13,6 +13,7 @@ const PIN_FILES = [null, "star", "heart", "flower", "sun", "important", "cat", "
 let days = null; // Map date -> day DTO, deleted rows included (their updatedAt is the write base)
 let pins = new Map(); // date -> pin code
 let pairRun = 0;
+let routeRun = 0; // a newer route() makes an older one stop after its next await
 let catalogs = null;
 
 
@@ -41,6 +42,11 @@ async function post(path, body) {
 
 async function pair() {
   const run = ++pairRun;
+  routeRun++; // a route() still loading must not draw over the sign-in screen
+  const open = editor;
+  editor = null;
+  open?.stop(); // signed out: nothing more can be saved
+  open?.dispose();
   days = null;
   logoutBtn.hidden = true;
   titleEl.textContent = "";
@@ -238,8 +244,6 @@ async function leaveDay() {
 
 // ---- Routing -------------------------------------------------------------------------------
 
-let routeRun = 0; // a newer route() makes an older one stop after its next await
-
 async function route() {
   pairRun++;
   const run = ++routeRun;
@@ -252,12 +256,14 @@ async function route() {
     if (/^\d{4}-\d{2}-\d{2}$/.test(date)) await showDay(date, run);
     else showCalendar();
   } catch (error) {
+    if (run !== routeRun) return;
     if (error instanceof AuthError) return pair();
     show(el("p", "muted", `Could not load the diary: ${error.message}`));
   }
 }
 
 logoutBtn.addEventListener("click", async () => {
+  routeRun++;
   await leaveDay();
   await post("/web/logout").catch(() => null);
   localStorage.removeItem("density");
