@@ -1,5 +1,6 @@
 package io.github.vquand.anddiary
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
@@ -33,6 +34,8 @@ internal object WebSignIn {
             .build()
         GmsBarcodeScanning.getClient(context, options).startScan()
             .addOnSuccessListener { barcode ->
+                // The scanner can return after the activity went away; a dialog on it would throw BadTokenException.
+                if ((context as? Activity)?.let { it.isFinishing || it.isDestroyed } == true) return@addOnSuccessListener
                 val code = WebPairing.codeFrom(barcode.rawValue)
                 if (code == null) {
                     onStatus(false, context.getString(R.string.web_not_a_code))
@@ -211,7 +214,7 @@ internal object SyncSettingsDialog {
         }
         root.addView(statusView)
 
-        // Web companion: the Worker serves a read-only page; the app approves each browser.
+        // Web companion: the Worker serves an editor for the diary; the app approves each browser.
         val webSection = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, dp(12f))

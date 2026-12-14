@@ -34,6 +34,8 @@ const BANK = [
 const ERASER = { size: 14, presets: [8, 14, 24], min: 6, max: 32 };
 const WASHI = { width: 34, presets: [24, 34, 48] };
 const OPACITY = Object.fromEntries(BANK.filter((b) => b.opacity).map((b) => [b.kind, b.opacity]));
+// PaperItemKind.isMediaBacked: their ref is a file in the day's media folder.
+const MEDIA_KINDS = new Set(["photo", "video", "audio", "contour", "song"]);
 // PaperItemKind.isFixedSize: these move and rotate but keep their size.
 const FIXED_SIZE = new Set(["audio", "song", "text"]);
 
@@ -371,7 +373,8 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
 
   // ---- History and saving ----
 
-  function commit(next, { ink = false } = {}) {
+  function commit(next) {
+    if (disposed || saver.stopped) return; // e.g. a sticker picked in a dialog after leaving the page
     undo.push(state);
     if (undo.length > HISTORY) undo.shift();
     redo.length = 0;
@@ -388,8 +391,8 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   }
 
   function afterChange() {
-    const [, maxY] = contentBottom();
-    if (maxY + window.innerHeight / k / 2 > pageH) layout();
+    const [maxX, maxY] = contentBottom();
+    if (maxY + window.innerHeight / k / 2 > pageH || maxX + dp(32) > pageW) layout();
     else {
       renderItems();
       renderInk();
@@ -496,7 +499,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     if (!state.strokes.length && !state.items.length) return;
     if (!confirm("Delete this diary? Its ink, items and media are removed from every device. This cannot be undone.")) return;
     sel = null;
-    commit({ strokes: [], items: [] }, { ink: true });
+    commit({ strokes: [], items: [] });
     // The Worker deletes the day's media with it, so an undo could only bring back broken photos.
     undo.length = 0;
     redo.length = 0;
@@ -512,6 +515,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   }
 
   function setTool(tool) {
+    finishText?.(true);
     if (tool !== "select") sel = null;
     cancelLasso();
     prefs.tool = tool;
@@ -558,6 +562,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       custom.addEventListener("input", () => {
         prefs.color[spec.key] = custom.value.slice(1).toLowerCase();
         savePrefs();
+        options.querySelector(".swatch.active")?.classList.remove("active");
       });
       options.append(custom, sep());
       const presets = spec.presets ?? [spec.min + (spec.size - spec.min) / 2, spec.size, Math.min(spec.max, spec.size * 1.8)];
@@ -710,7 +715,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
         clearOverlay();
         // A pen tool that saw no pen keeps no tilt, so every point agrees.
         if (stroke.points.some((p) => p.tilt < 0)) for (const p of stroke.points) p.tilt = p.o = -1;
-        commit({ ...state, strokes: [...state.strokes, stroke] }, { ink: true });
+        commit({ ...state, strokes: [...state.strokes, stroke] });
       },
       cancel: clearOverlay,
     };
@@ -752,7 +757,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       move: (ev, px, py) => erase(px, py),
       end() {
         clearOverlay();
-        if (kept !== state.strokes) commit({ ...state, strokes: kept }, { ink: true });
+        if (kept !== state.strokes) commit({ ...state, strokes: kept });
       },
       cancel: () => renderInk(),
     };
@@ -936,7 +941,9 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       const corners = itemCorners(it);
       const cx = it.x + it.width / 2;
       const cy = it.y + it.height / 2;
-      return pointInPolygon(cx, cy, poly) || corners.some(([x, y]) => pointInPolygon(x, y, poly)) || poly.some(([x, y]) => pointInPolygon(x, y, corners));
+      return pointInPolygon(cx, cy, poly) || corners.some(([x, y]) => pointInPolygon(x, y, poly)) || poly.some(([x, y]) => pointInPolygon(x, y, corners)) ||
+        // A lasso that cuts across a long strip without enclosing a corner or the centre.
+        poly.some((a, i) => corners.some((c, j) => segmentsCross(a, poly[(i + 1) % poly.length], c, corners[(j + 1) % 4])));
     }).map((it) => it.id));
     sel = strokesHit.size || itemsHit.size ? { strokes: strokesHit, items: itemsHit } : null;
     renderOverlay();
@@ -948,9 +955,8 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       strokes: sel.strokes.size ? state.strokes.filter((_, i) => !sel.strokes.has(i)) : state.strokes,
       items: state.items.filter((it) => !sel.items.has(it.id)),
     };
-    const ink = sel.strokes.size > 0;
     sel = null;
-    commit(next, { ink });
+    commit(next);
   }
 
   /** Drag the selection: move it, scale it from its top-left corner, or rotate it about its centre. */
@@ -1020,13 +1026,25 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
         }
         const strokes = sel.strokes.size ? state.strokes.map((s, i) => (sel.strokes.has(i) ? transformedStroke(s) : s)) : state.strokes;
         const items = state.items.map((it) => (sel.items.has(it.id) ? transformedItem(it) : it));
-        commit({ strokes, items }, { ink: sel.strokes.size > 0 });
+        commit({ strokes, items });
       },
       cancel() {
         renderItems();
         renderInk();
       },
     };
+  }
+
+  // Dialogs sit on document.body, outside the page: leaving the page must close them.
+  const dialogs = new Set();
+  function showDialog(dialog) {
+    dialogs.add(dialog);
+    dialog.addEventListener("close", () => {
+      dialogs.delete(dialog);
+      dialog.remove();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
   }
 
   function play(item) {
@@ -1037,9 +1055,12 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     media.autoplay = true;
     const close = button("Close", "Close", () => dialog.close());
     dialog.append(el("p", null, item.label || ""), media, close);
-    dialog.addEventListener("close", () => dialog.remove());
-    document.body.append(dialog);
-    dialog.showModal();
+    dialog.addEventListener("close", () => {
+      media.pause();
+      media.removeAttribute("src");
+      media.load(); // stops loading too
+    });
+    showDialog(dialog);
   }
 
   // ---- Overlay: live stroke, lasso, selection ----
@@ -1283,10 +1304,8 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     search.addEventListener("input", fill);
     const close = button("Close", "Close", () => dialog.close());
     dialog.append(search, grid, close);
-    dialog.addEventListener("close", () => dialog.remove());
-    document.body.append(dialog);
     fill();
-    dialog.showModal();
+    showDialog(dialog);
   }
 
   function pick(kind, accept) {
@@ -1372,9 +1391,10 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     return { id, kind, ref: filename, label, durationMs, width, height, rotation: 0, score: 0 };
   }
 
-  // Files this editor uploaded. One the page no longer uses when it closes (undone, or the upload
-  // finished after leaving) is deleted, so it does not stay in storage with nothing pointing at it.
-  const uploads = new Set();
+  // Media files of this page: those it opened with and those uploaded here. One the page no longer
+  // uses when it closes (deleted, undone, or finished uploading after leaving) is deleted, so it does
+  // not stay in storage with nothing pointing at it.
+  const uploads = new Set(state.items.filter((it) => MEDIA_KINDS.has(it.kind)).map((it) => it.ref));
   function dropUpload(filename) {
     uploads.delete(filename);
     return fetch(`/v1/media/${date}/${encodeURIComponent(filename)}?updatedAt=${Date.now()}`, {
@@ -1408,7 +1428,10 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     }
   };
   document.addEventListener("keydown", onKey);
-  const onResize = () => layout();
+  const onResize = () => {
+    finishText?.(true); // its box is sized for the old scale
+    layout();
+  };
   window.addEventListener("resize", onResize);
   // Closing the tab skips flush(): ask first while a change is not saved yet.
   const onUnload = (e) => {
@@ -1422,18 +1445,22 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
 
   return {
     /** Saves every change now; call before leaving the page. */
+    /** Saves every change now. Resolves false when a change could not be saved (offline). */
     async flush() {
       finishText?.(true);
       await saver.flush();
-      if (saver.stopped || saver.dirty) return; // the server may still point at them
+      if (saver.stopped) return true; // signed out or shown again from another device: nothing to keep
+      if (saver.dirty) return false;
       const used = new Set(state.items.map((it) => it.ref));
       await Promise.all([...uploads].filter((name) => !used.has(name)).map(dropUpload));
+      return true;
     },
     /** Never saves again (signed out). */
     stop: saver.halt,
     dispose() {
       finishText?.(true); // the box is still on the page, so its size can be measured
       disposed = true;
+      for (const dialog of dialogs) dialog.close();
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("beforeunload", onUnload);

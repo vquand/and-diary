@@ -149,7 +149,7 @@ export function browserItemsProblem(itemsJson: string | null): string | null {
       it !== null && typeof it === "object" && ITEM_KINDS.has(it.kind as string) &&
       typeof it.id === "string" && it.id !== "" &&
       typeof it.ref === "string" && typeof it.label === "string" &&
-      (!MEDIA_KINDS.has(it.kind as string) || (SAFE_FILENAME_RE.test(it.ref) && !it.ref.includes(".."))) &&
+      (!MEDIA_KINDS.has(it.kind as string) || isValidFilename(it.ref)) &&
       ["x", "y", "width", "height"].every((key) => finite(it[key])) &&
       ["rotation", "durationMs", "score"].every((key) => it[key] === undefined || finite(it[key]));
     if (!ok) return "Invalid item";

@@ -56,7 +56,7 @@ async function pair() {
     show(el("p", "muted", res.status === 429 ? "Too many sign-in attempts. Try again in a few minutes." : `Could not start sign-in (HTTP ${res.status}).`));
     return;
   }
-  const { code, pollSecret, expiresAt } = await res.json();
+  const { code, pollSecret } = await res.json();
   const box = el("div", "pair");
   const qr = el("div");
   qr.innerHTML = qrSvg(`diary-pair:${code}`);
@@ -74,7 +74,8 @@ async function pair() {
   while (run === pairRun) {
     await new Promise((r) => setTimeout(r, 2000));
     if (run !== pairRun) return;
-    if (Date.now() > expiresAt) return pair();
+    // An expired code answers 410, which starts a new one below; no clock comparison, since this
+    // browser's clock may not match the server's.
     const poll = await post("/web/pair/poll", { code, pollSecret }).catch(() => null);
     if (!poll || poll.status === 202) continue;
     if (poll.status === 200) {
@@ -89,15 +90,19 @@ async function pair() {
 // ---- Calendar ------------------------------------------------------------------------------
 
 async function load() {
+  const changes = await (await get("/v1/changes?since=0")).json();
+  // Only after the fetch worked: an empty list must never pass for a loaded diary.
   days = new Map();
   pins = new Map();
-  cursor = 0;
-  await refresh();
+  apply(changes);
 }
 
 /** Pulls what changed since the last load (the tablet may have synced while this page was open). */
 async function refresh() {
-  const changes = await (await get(`/v1/changes?since=${cursor}`)).json();
+  apply(await (await get(`/v1/changes?since=${cursor}`)).json());
+}
+
+function apply(changes) {
   for (const d of changes.days) days.set(d.date, d);
   for (const p of changes.pins) {
     if (!p.deleted && p.pinCode) pins.set(p.date, p.pinCode);
@@ -138,6 +143,7 @@ function pinPicker(date) {
     if (!res.ok) return alert(`Could not set the pin (HTTP ${res.status}).`);
     if (code) pins.set(date, code);
     else pins.delete(date);
+    if (location.hash.slice(1) !== "" || editor) return; // the calendar is no longer on screen
     const y = window.scrollY;
     showCalendar();
     window.scrollTo(0, y);
@@ -206,14 +212,20 @@ function showCalendar() {
 
 async function loadCatalogs() {
   if (catalogs) return catalogs;
+  let ok = true;
   const [stickers, washi] = await Promise.all(
-    ["/art/stickers/catalog.json", "/art/washi/catalog.json"].map((p) => fetch(p).then((r) => (r.ok ? r.json() : {})).catch(() => ({}))),
+    ["/art/stickers/catalog.json", "/art/washi/catalog.json"].map((p) =>
+      fetch(p).then((r) => (r.ok ? r.json() : Promise.reject())).catch(() => {
+        ok = false;
+        return {};
+      })),
   );
-  catalogs = {
+  const loaded = {
     stickers: new Map((stickers.stickers ?? []).map((s) => [s.id, s])),
     washi: new Map((washi.tapes ?? []).map((t) => [t.id, t])),
   };
-  return catalogs;
+  if (ok) catalogs = loaded; // a failed fetch is tried again on the next page
+  return loaded;
 }
 
 let editor = null; // the open day's editor
@@ -228,6 +240,7 @@ async function showDay(date, run) {
     loadCatalogs(),
   ]);
   if (run !== routeRun) return; // navigated away while loading
+  editorDate = date;
   editor = openDayEditor({
     host: main,
     date,
@@ -246,12 +259,29 @@ async function showDay(date, run) {
   });
 }
 
-async function leaveDay() {
-  const open = editor;
-  editor = null;
-  if (!open) return;
-  open.dispose();
-  await open.flush();
+let editorDate = null;
+let leaving = null; // the leave in progress: a second route() waits for it instead of racing it
+
+/**
+ * Saves the open day, then closes it. Resolves false when a change could not be saved and the
+ * user chose to stay on the page; the editor then stays open.
+ */
+function leaveDay() {
+  leaving ??= (async () => {
+    const open = editor;
+    if (!open) return true;
+    const saved = await open.flush();
+    if (!saved && editor === open &&
+      !confirm("Your last change could not be saved (are you offline?). Leave this page and lose it?")) {
+      return false;
+    }
+    open.dispose();
+    if (editor === open) editor = null;
+    return true;
+  })().finally(() => {
+    leaving = null;
+  });
+  return leaving;
 }
 
 // ---- Routing -------------------------------------------------------------------------------
@@ -260,7 +290,11 @@ async function route() {
   pairRun++;
   const run = ++routeRun;
   try {
-    await leaveDay();
+    if (!(await leaveDay())) {
+      // Staying on the unsaved page: put its address back without routing again.
+      if (run === routeRun) history.replaceState(null, "", `#${editorDate}`);
+      return;
+    }
     if (!days) await load();
     else {
       // Offline, the page still opens with what was loaded before.
@@ -282,7 +316,7 @@ async function route() {
 
 logoutBtn.addEventListener("click", async () => {
   routeRun++;
-  await leaveDay();
+  if (!(await leaveDay())) return; // staying on the unsaved page
   await post("/web/logout").catch(() => null);
   localStorage.removeItem("density");
   pair();

@@ -411,7 +411,7 @@ describe("Diary Cloudflare SQLite sync worker", () => {
   });
 
   it("pairs a browser through the app and lets it edit days, media, and pins", async () => {
-    const { call, token, rewindClock } = createSqliteTestHarness();
+    const { call, token, rewindClock, map } = createSqliteTestHarness();
     const post = (p: string, body: unknown, headers: Record<string, string> = {}) =>
       call(new Request(`https://sync.example${p}`, {
         method: "POST",
@@ -474,6 +474,8 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     // A media item's ref is a file name in the day's media folder, never a path out of it.
     const escape = { ...textItem, kind: "photo", ref: "../settings.txt" };
     assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: JSON.stringify([escape]), baseUpdatedAt: 10 })).status, 400);
+    // "." would name the media folder itself.
+    assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: JSON.stringify([{ ...escape, ref: "." }]), baseUpdatedAt: 10 })).status, 400);
     assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: JSON.stringify([{ ...textItem, kind: "poster" }]), baseUpdatedAt: 10 })).status, 400);
     const typed = await webPut({ updatedAt: 20, ...ink, itemsJson: text, baseUpdatedAt: 10 });
     assert.equal(typed.status, 200);
@@ -483,11 +485,20 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     // Dropping the sticker is the browser's own edit: an app write from then on.
     const unstuck = await dayOf(await webPut({ updatedAt: 25, ...ink, itemsJson: JSON.stringify([textItem]), baseUpdatedAt: 20 }));
     assert.equal(unstuck.appUpdatedAt, 25);
+    // New ink with the same items is not text-only either, and the replaced ink blob is deleted.
+    const inkBytes2 = new Uint8Array([0x41, 0x44, 0x49, 0x31, 7]);
+    const inkSha2 = sha256Hex(inkBytes2);
+    const { r2Key: r2Key2 } = await (await read(`/v1/days/2026-12-01/ink?sha256=${inkSha2}`, { method: "PUT", body: inkBytes2 })).json() as { r2Key: string };
+    const inked = await dayOf(await webPut({
+      updatedAt: 27, inkR2Key: r2Key2, inkSha256: inkSha2, inkBytes: 5, itemsJson: JSON.stringify([textItem]), baseUpdatedAt: 25,
+    }));
+    assert.deepEqual([inked.inkR2Key, inked.appUpdatedAt], [r2Key2, 27]);
+    assert.equal(map.has(r2Key), false, "the old ink blob is gone");
     // The browser uploads ink and media, sets pins, and deletes the day.
     assert.equal((await read(`/v1/days/2026-12-01/ink?sha256=${inkSha}`, { method: "PUT", body: inkBytes })).status, 200);
     assert.equal((await read(`/v1/media/2026-12-01/a.webp?updatedAt=30&sha256=${inkSha}`, { method: "PUT", body: inkBytes })).status, 200);
     assert.equal((await read("/v1/pins/2026-12-01", { method: "PUT", body: JSON.stringify({ updatedAt: 30, pinCode: 2 }) })).status, 200);
-    const gone = await dayOf(await webPut({ updatedAt: 40, deleted: true, baseUpdatedAt: 25 }));
+    const gone = await dayOf(await webPut({ updatedAt: 40, deleted: true, baseUpdatedAt: 27 }));
     assert.equal(gone.deleted, true);
 
     // The app can sign every browser out.

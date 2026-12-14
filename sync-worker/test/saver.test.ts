@@ -25,7 +25,7 @@ function harness(failWith: (n: number) => Error | null = () => null) {
     page++;
     saver.changed();
   };
-  const tick = () => new Promise((r) => setTimeout(r, 15));
+  const tick = () => new Promise((r) => setTimeout(r, 50)); // well past delayMs, even on a busy CI machine
   return { saver, edit, writes, release, log, tick };
 }
 

@@ -213,6 +213,11 @@ class DiaryActivity : NativeActivity() {
 
         @JvmStatic
         fun scanWebSignIn(activity: Activity) {
+            if (!SyncConfigStore.isConfigured(activity)) {
+                // A browser signs in through the Worker, so set that up first.
+                openSyncSettings(activity)
+                return
+            }
             activity.runOnUiThread {
                 WebSignIn.scan(activity) { _, message ->
                     activity.runOnUiThread { Toast.makeText(activity, message, Toast.LENGTH_LONG).show() }
