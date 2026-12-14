@@ -471,6 +471,14 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     const day = ((await typed.json()) as { day: { deleted: boolean; inkR2Key: string; inkBytes: number; itemsJson: string; appUpdatedAt: number } }).day;
     assert.deepEqual([day.deleted, day.inkR2Key, day.inkBytes, day.itemsJson, day.appUpdatedAt], [false, r2Key, 5, text, 10]);
     assert.equal((await webPut({ updatedAt: 30, itemsJson: sticker, baseUpdatedAt: 10 })).status, 409);
+    // The app adds a sticker; a browser still on version 20 gets 409 (and retries), not 400.
+    const twoStickers = JSON.stringify([...JSON.parse(text), { ...JSON.parse(sticker)[0], id: "s2" }]);
+    assert.equal((await call(new Request("https://sync.example/v1/days/2026-12-01", {
+      method: "PUT",
+      headers: authHeaders(token, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ updatedAt: 25, inkR2Key: r2Key, inkSha256: inkSha, inkBytes: 5, itemsJson: twoStickers, baseUpdatedAt: 20 }),
+    }))).status, 200);
+    assert.equal((await webPut({ updatedAt: 30, itemsJson: text, baseUpdatedAt: 20 })).status, 409);
     assert.equal((await read(`/v1/days/2026-12-01/ink?sha256=${inkSha}`, { method: "PUT", body: "x" })).status, 401);
     assert.equal((await read("/v1/pins/2026-12-01", { method: "PUT", body: "{}" })).status, 401);
 

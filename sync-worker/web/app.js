@@ -428,6 +428,7 @@ function renderDay(date, strokes, cat, density) {
     const ta = el("textarea", "editor");
     ta.setAttribute("aria-label", "Text on the page");
     ta.value = item?.label ?? "";
+    if (!item) x = Math.max(0, Math.min(x, pageW - 176 * density)); // room for the minimum width
     const width = item ? item.width * k : Math.max(160 * density * k, Math.min(480 * density * k, pageW * k - x * k - 16 * density * k));
     box.style.left = `${x * k}px`;
     box.style.top = `${y * k}px`;
@@ -513,8 +514,9 @@ function renderDay(date, strokes, cat, density) {
           }
           return list;
         });
-        rerender();
+        if (location.hash.slice(1) === date) rerender();
       } catch (error) {
+        if (location.hash.slice(1) !== date) return; // navigated away; the day reloads when reopened
         if (error instanceof AuthError) return pair();
         done = false;
         ta.disabled = false;
@@ -523,10 +525,16 @@ function renderDay(date, strokes, cat, density) {
       }
     };
     ta.addEventListener("input", grow);
-    // Leaving the text and its style bar saves; moving between them does not.
+    // Leaving the text and its style bar saves; moving between them does not. Focus going nowhere
+    // (the colour picker's dialog, another window) is not leaving; a press outside the box is.
     box.addEventListener("focusout", (e) => {
-      if (!box.contains(e.relatedTarget)) finish(true);
+      if (e.relatedTarget && !box.contains(e.relatedTarget)) finish(true);
     });
+    const outside = (e) => {
+      if (done) return document.removeEventListener("pointerdown", outside, true);
+      if (!box.contains(e.target)) finish(true);
+    };
+    document.addEventListener("pointerdown", outside, true);
     box.addEventListener("keydown", (e) => {
       if (e.key === "Escape") finish(false);
       else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) finish(true);

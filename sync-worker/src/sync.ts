@@ -432,15 +432,15 @@ export async function handleSyncRequest(
           : null;
       const itemsSha256 =
         !deleted && typeof body.itemsSha256 === "string" ? body.itemsSha256 : null;
-      const webProblem = webReader ? browserItemsProblem(keptInk?.items_json ?? null, itemsJson) : null;
-      if (webProblem) return jsonResponse({ error: webProblem }, 400);
-
       // Optimistic concurrency: the write only lands on the exact version the device started from,
       // so an offline edit of old content can never silently replace another device's newer edit.
       if (existing && existing.updated_at !== base) {
         if (inkR2Key && existing.ink_r2_key !== inkR2Key) await runtime.blobs.delete(inkR2Key);
         return jsonResponse({ conflict: true, day: formatDayDto(existing) }, 409);
       }
+      // After the version check: a browser save based on an older page must get 409 and retry.
+      const webProblem = webReader ? browserItemsProblem(keptInk?.items_json ?? null, itemsJson) : null;
+      if (webProblem) return jsonResponse({ error: webProblem }, 400);
 
       const applied = await runtime.db.run(
         `INSERT INTO days (date, updated_at, synced_at, deleted, ink_r2_key, ink_sha256, ink_bytes, items_json, items_sha256, app_updated_at)

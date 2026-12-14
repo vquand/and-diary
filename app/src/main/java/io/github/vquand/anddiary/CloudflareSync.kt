@@ -1527,10 +1527,9 @@ internal class CloudflareSyncEngine(
         isActiveOpenDate: (LocalDate) -> Boolean,
     ): PushOutcome {
         val local = metaStore.peek { it.days[date.toString()] }
-        // Merged text is pushed by the next sync, so the day stays dirty: HELD.
+        // The merged page stays dirty and goes up with the next sync; PULLED tells the shell it changed.
         if (local != null && WebTextMerge.applies(local, server)) {
-            mergeBrowserText(date, server, isActiveOpenDate)
-            return PushOutcome.HELD
+            return if (mergeBrowserText(date, server, isActiveOpenDate)) PushOutcome.PULLED else PushOutcome.HELD
         }
         return if (applyRemoteDay(credentials, date, server, isActiveOpenDate)) PushOutcome.PULLED else PushOutcome.HELD
     }

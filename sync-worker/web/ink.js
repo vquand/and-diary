@@ -83,7 +83,7 @@ export async function decodeBatch(gz) {
   const xs = runs[1] ?? [];
   const ys = runs[2] ?? [];
   const ps = runs[4];
-  return xs.map((x, i) => ({ x, y: ys[i] ?? 0, p: ps ? ps[i] : -1 }));
+  return xs.map((x, i) => ({ x, y: ys[i] ?? 0, p: ps?.[i] ?? -1 }));
 }
 
 /** Decodes a whole .ink file into strokes {kind, color: "rgba()", size, points}. */

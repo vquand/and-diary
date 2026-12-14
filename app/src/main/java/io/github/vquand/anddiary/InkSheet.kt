@@ -2790,6 +2790,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                     }
 
                     if (activeTool == DiaryTool.SELECT && first && !stylusEraser && tool == MotionEvent.TOOL_TYPE_MOUSE) {
+                        val buttons = event.buttonState
+                        val otherButton = buttons and (MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY) != 0
+                        // A right or middle click adds no corner. Taking its down keeps a lasso in progress, so
+                        // the ACTION_BUTTON_PRESS that follows reaches dispatchGenericMotionEvent and drops it.
+                        if (otherButton && buttons and MotionEvent.BUTTON_PRIMARY == 0) return mousePolygon != null
                         return handleMouseSelectDown(pointer, paperX, paperY, wasFlinging)
                     }
                     if (activeTool == DiaryTool.SELECT && first && !stylusEraser) {
