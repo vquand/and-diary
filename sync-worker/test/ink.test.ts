@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import { describe, it } from "node:test";
 // @ts-expect-error: plain JS module served as-is to browsers, no type declarations.
-import { decodeInkFile } from "../web/ink.js";
+import { decodeInkFile, encodeInkFile, strokeTail, unitLengthOf } from "../web/ink.js";
 
 const varint = (n: number) => {
   const out: number[] = [];
@@ -52,5 +52,29 @@ describe("web ink decoder", () => {
     assert.deepEqual(stroke.points.map((p: { x: number }) => p.x), [105, 107.5, -42.5]);
     assert.deepEqual(stroke.points.map((p: { y: number }) => p.y), [2, 4, 6]);
     assert.deepEqual(stroke.points.map((p: { p: number }) => Math.round(p.p * 100)), [50, 75, 70]);
+  });
+
+  it("writes strokes the decoder reads back, and keeps untouched strokes byte for byte", async () => {
+    const points = [
+      { x: 10.5, y: 20, t: 0, p: 0.5, tilt: 0.3, o: 1 },
+      { x: 10.5, y: 20, t: 0, p: 0.6, tilt: 0.3, o: 1 }, // same place and time: must not repeat
+      { x: -4.25, y: 30.0625, t: 0.016, p: 1, tilt: 0.2, o: 6 },
+    ];
+    const tail = strokeTail(0.00923);
+    const file = await encodeInkFile([
+      { kind: 17, argb: 0xff984631, size: 18, epsilon: 0.2, payload: null, tail, points },
+      { kind: 0, argb: 0xff283948, size: 5, epsilon: 0.2, payload: null, tail: strokeTail(0.00923), points: points.map((pt) => ({ ...pt, tilt: -1, o: -1 })) },
+    ]);
+    const [a, b] = await decodeInkFile(file.buffer);
+    assert.deepEqual([a.kind, a.argb, a.size], [17, 0xff984631, 18]);
+    assert.deepEqual(a.points.map((pt: { x: number }) => pt.x), [10.5, 10.5, -4.25]);
+    assert.deepEqual(a.points.map((pt: { y: number }) => pt.y), [20, 20, 30.0625]);
+    const ts = a.points.map((pt: { t: number }) => pt.t);
+    assert.ok(ts[1] > ts[0] && ts[2] > ts[1], "times strictly increase");
+    assert.ok(Math.abs(a.points[2].o - 6) < 0.002 && Math.abs(a.points[0].p - 0.5) < 0.001);
+    assert.ok(b.points.every((pt: { tilt: number; o: number }) => pt.tilt === -1 && pt.o === -1), "no tilt written when a point has none");
+    assert.ok(Math.abs(unitLengthOf(a.tail) - 0.00923) < 1e-7);
+    const again = await encodeInkFile([a, b]);
+    assert.deepEqual([...again], [...file]);
   });
 });

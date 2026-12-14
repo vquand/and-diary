@@ -61,15 +61,17 @@ npm run deploy
 
 The Worker also serves a web page at its own `https://...workers.dev` URL (files in `web/`). It shows the calendar with pins and each synced day: ink, stickers, washi tape, photos, video, and audio, plus song, hanzi, and contour cards.
 
-You can also type on a page with the keyboard. Click the page where the text should start; it snaps to the ruled line. Click typed text to change it, and empty it to remove it. Ctrl+Enter or clicking away saves, and Esc cancels. While typing, the bar above the text picks the font (System, Patrick Hand, Dancing Script, Lora, Mali), the size, and the colour (the app's ink colours or any custom colour). A new text box starts with the last style you used. The text is saved as a `text` item and shows on the tablet after its next sync.
+A day opens in an editor with the app's tools: pen, soft brush, the five bank brushes (pencil, ink brush, quill, airbrush, charcoal), eraser, lasso select (drag around, or click corners; then move, resize, rotate, or delete), text, washi tape, stickers, and photo, video, and audio upload, with undo (Ctrl+Z). Keys: P pen, B brush, K brushes, E eraser, S select, T text, W washi. Changes save a moment after you make them. Right-click a day in the calendar to set its pin. Adding hanzi, song, and contour cards is not in the browser yet. Only one device should edit a day at a time: if the tablet changed the page since the browser loaded it, the browser shows the tablet's version again and drops its last unsaved change.
+
+With the Text tool you type on a page with the keyboard. Click the page where the text should start; it snaps to the ruled line. Click typed text to change it, and empty it to remove it. Ctrl+Enter or clicking away saves, and Esc cancels. While typing, the bar above the text picks the font (System, Patrick Hand, Dancing Script, Lora, Mali), the size, and the colour (the app's ink colours or any custom colour). A new text box starts with the last style you used. The text is saved as a `text` item and shows on the tablet after its next sync.
 
 To sign in a browser:
 
 1. Open the Worker URL in the browser. It shows a QR code and a six-character check code.
-2. On the tablet, open **Settings → Cloud sync → Sign in a browser** and scan the QR code.
+2. On the tablet, open **Settings → Sign in a browser** and scan the QR code.
 3. Check that the app shows the same code as the browser, then tap **Allow**.
 
-The browser gets an `HttpOnly` session cookie for 30 days. It can read every synced day and change a day's items, which is how typed text is saved. It cannot upload or change ink, media, stickers, or any other item, delete a day, or change pins or settings. If the tablet changed the same day before syncing, it merges the browser's text into its page instead of replacing the page. **Sign out all browsers** in the same dialog ends every session. Rotating `SYNC_TOKEN` does not end web sessions.
+The browser gets an `HttpOnly` session cookie for 30 days. It can read every synced day and edit days, media, and pins as the app does, but not change settings or manage sign-ins. If the tablet changed a day before syncing and the browser only changed that day's text, the tablet merges the text into its page instead of replacing the page. **Sign out all browsers** in the same dialog ends every session. Rotating `SYNC_TOKEN` does not end web sessions.
 
 The ink is redrawn in the browser with round, pressure-scaled lines. It is close to the tablet's pen but not identical: brush textures and the calligraphy tip are not reproduced. The page fits the tablet's pixels to the window using the screen density that the app sends when it approves the browser.
 

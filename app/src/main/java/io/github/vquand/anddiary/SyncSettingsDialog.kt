@@ -19,6 +19,47 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
+/** Signs a browser in to the web companion by scanning the QR code it shows. */
+internal object WebSignIn {
+    /** Scans, asks the user to confirm the check code, then approves. [onStatus] gets (succeeded, message). */
+    fun scan(context: Context, onStatus: (Boolean, String) -> Unit) {
+        if (!SyncConfigStore.isConfigured(context)) {
+            onStatus(false, context.getString(R.string.sync_status_not_configured))
+            return
+        }
+        val density = context.resources.displayMetrics.density
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        GmsBarcodeScanning.getClient(context, options).startScan()
+            .addOnSuccessListener { barcode ->
+                val code = WebPairing.codeFrom(barcode.rawValue)
+                if (code == null) {
+                    onStatus(false, context.getString(R.string.web_not_a_code))
+                    return@addOnSuccessListener
+                }
+                // The check code guards against scanning a QR someone else's browser is showing.
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.web_confirm_title)
+                    .setMessage(context.getString(R.string.web_confirm_message, WebPairing.checkCode(code)))
+                    .setNegativeButton(R.string.web_confirm_cancel, null)
+                    .setPositiveButton(R.string.web_confirm_allow) { _, _ ->
+                        CloudflareSyncManager.webAsync(
+                            context,
+                            { creds -> HttpSyncTransport.approveWebPairing(creds, code, density) },
+                        ) { result ->
+                            result.onSuccess { onStatus(true, context.getString(R.string.web_signed_in)) }
+                                .onFailure { onStatus(false, it.message ?: context.getString(R.string.sync_failed_generic)) }
+                        }
+                    }
+                    .show()
+            }
+            .addOnFailureListener { err ->
+                onStatus(false, context.getString(R.string.web_scan_unavailable, err.message.orEmpty()))
+            }
+    }
+}
+
 internal object SyncSettingsDialog {
     fun show(context: Context, palette: DiaryPalette, onUpdated: () -> Unit): Dialog {
         val density = context.resources.displayMetrics.density
@@ -242,34 +283,12 @@ internal object SyncSettingsDialog {
         }
 
         webScanBtn.setOnClickListener {
-            val options = GmsBarcodeScannerOptions.Builder()
-                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                .build()
-            GmsBarcodeScanning.getClient(context, options).startScan()
-                .addOnSuccessListener { barcode ->
-                    val code = WebPairing.codeFrom(barcode.rawValue)
-                    if (code == null) {
-                        statusView.setTextColor(palette.danger)
-                        statusView.setText(R.string.web_not_a_code)
-                        return@addOnSuccessListener
-                    }
-                    // The check code guards against scanning a QR someone else's browser is showing.
-                    AlertDialog.Builder(context)
-                        .setTitle(R.string.web_confirm_title)
-                        .setMessage(context.getString(R.string.web_confirm_message, WebPairing.checkCode(code)))
-                        .setNegativeButton(R.string.web_confirm_cancel, null)
-                        .setPositiveButton(R.string.web_confirm_allow) { _, _ ->
-                            CloudflareSyncManager.webAsync(
-                                context,
-                                { creds -> HttpSyncTransport.approveWebPairing(creds, code, density) },
-                            ) { showWebResult(it, R.string.web_signed_in) }
-                        }
-                        .show()
+            WebSignIn.scan(context) { ok, text ->
+                statusView.post {
+                    statusView.setTextColor(if (ok) palette.accent else palette.danger)
+                    statusView.text = text
                 }
-                .addOnFailureListener { err ->
-                    statusView.setTextColor(palette.danger)
-                    statusView.text = context.getString(R.string.web_scan_unavailable, err.message.orEmpty())
-                }
+            }
         }
 
         val actionsRow = LinearLayout(context).apply {

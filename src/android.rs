@@ -271,6 +271,10 @@ impl Diary {
                 open_sync_settings();
                 return;
             }
+            SettingsAction::ScanWebSignIn => {
+                scan_web_sign_in();
+                return;
+            }
             SettingsAction::SyncNow => {
                 trigger_sync_now();
                 self.sync_status = "Syncing with Cloudflare…".to_string();
@@ -940,6 +944,10 @@ macro_rules! call_activity_void {
 
 fn open_sync_settings() {
     call_activity_void!("openSyncSettings", "(Landroid/app/Activity;)V");
+}
+
+fn scan_web_sign_in() {
+    call_activity_void!("scanWebSignIn", "(Landroid/app/Activity;)V");
 }
 
 fn trigger_sync_now() {

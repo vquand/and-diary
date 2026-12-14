@@ -10,6 +10,7 @@ pub enum SettingsAction {
     TogglePlugin(DiaryPlugin),
     OpenCloudSync,
     SyncNow,
+    ScanWebSignIn,
 }
 
 pub fn settings_page(
@@ -87,6 +88,13 @@ pub fn settings_page(
             // The GPUI font has no "↻" (renders as tofu); "›" is known to render, as on the card above.
             "›",
             SettingsAction::SyncNow,
+        ),
+        (
+            "cloud-sync-web",
+            "Sign in a browser",
+            "Scan the QR code shown by your Worker's web page to open your diary there".to_string(),
+            "›",
+            SettingsAction::ScanWebSignIn,
         ),
     ]
     .map(|(id, label, description, glyph, action)| {

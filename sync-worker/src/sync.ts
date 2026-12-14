@@ -135,26 +135,29 @@ function parseArray(text: string | null): unknown[] | null {
 type Item = Record<string, unknown> | null;
 const isText = (it: Item) => it?.kind === "text";
 const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+// PaperItemKind storage names; the app cannot open a day with any other kind.
+const ITEM_KINDS = new Set(["sticker", "photo", "video", "audio", "hanzi", "contour", "washi_tape", "song", "text"]);
 
-/**
- * A browser may add, change, or remove `text` items only, and each must be one the app can read
- * (PaperItemsStore.decodeItemsJson). The app's merge of browser text relies on this.
- */
-export function browserItemsProblem(before: string | null, after: string | null): string | null {
-  const old = (parseArray(before) ?? []) as Item[];
-  const next = parseArray(after) as Item[] | null;
-  if (!next) return "itemsJson must be a JSON array";
-  const others = (list: Item[]) => JSON.stringify(list.filter((it) => !isText(it)));
-  if (others(old) !== others(next)) return "A browser may only change text items";
-  for (const it of next.filter(isText)) {
+/** Why the app could not read these items (PaperItemsStore.decodeItemsJson), or null. */
+export function browserItemsProblem(itemsJson: string | null): string | null {
+  const list = parseArray(itemsJson) as Item[] | null;
+  if (!list) return "itemsJson must be a JSON array";
+  for (const it of list) {
     const ok =
-      typeof it!.id === "string" && it!.id !== "" &&
-      typeof it!.ref === "string" && typeof it!.label === "string" &&
-      ["x", "y", "width", "height"].every((key) => finite(it![key])) &&
-      ["rotation", "durationMs", "score"].every((key) => it![key] === undefined || finite(it![key]));
-    if (!ok) return "Invalid text item";
+      it !== null && typeof it === "object" && ITEM_KINDS.has(it.kind as string) &&
+      typeof it.id === "string" && it.id !== "" &&
+      typeof it.ref === "string" && typeof it.label === "string" &&
+      ["x", "y", "width", "height"].every((key) => finite(it[key])) &&
+      ["rotation", "durationMs", "score"].every((key) => it[key] === undefined || finite(it[key]));
+    if (!ok) return "Invalid item";
   }
   return null;
+}
+
+/** True when the items differ only in `text` items: the app can then merge them into its page. */
+export function onlyTextChanged(before: string | null, after: string | null): boolean {
+  const others = (json: string | null) => JSON.stringify(((parseArray(json) ?? []) as Item[]).filter((it) => !isText(it)));
+  return others(before) === others(after);
 }
 
 // A malformed %-escape would throw and surface as a 500; map it to an invalid value instead.
@@ -268,11 +271,9 @@ export async function handleSyncRequest(
     request.headers.get("Authorization"),
     token,
   );
-  // A paired browser may read (every GET below) and change a day's items (typed text), but never
-  // upload ink or media, delete a day, or manage pairing.
-  const webAllowed =
-    (method === "GET" && !path.startsWith("/v1/web/")) ||
-    (method === "PUT" && /^\/v1\/days\/[^/]+$/.test(path));
+  // A paired browser may do what the app does with a day (ink, items, media, pins, deleting it),
+  // but not change settings or manage pairing.
+  const webAllowed = !path.startsWith("/v1/web/") && (method === "GET" || path !== "/v1/settings");
   const webReader = !authorized && webAllowed && (await hasWebSession(request, runtime.db, now()));
   if (!authorized && !webReader) {
     return jsonResponse({ error: "Unauthorized" }, 401);
@@ -410,20 +411,14 @@ export async function handleSyncRequest(
         "SELECT date, updated_at, synced_at, deleted, ink_r2_key, ink_sha256, ink_bytes, items_json, items_sha256, app_updated_at FROM days WHERE date = ?",
         [date],
       );
-      // A browser may only change the items: it keeps the stored ink and can never delete a day.
-      const keptInk = webReader && existing && existing.deleted === 0 ? existing : null;
-      const deleted = !webReader && body.deleted === true;
-      const inkR2Key = webReader
-        ? keptInk?.ink_r2_key ?? null
-        : !deleted && typeof body.inkR2Key === "string" && body.inkR2Key.startsWith(`ink/${date}/`)
+      const deleted = body.deleted === true;
+      const inkR2Key =
+        !deleted && typeof body.inkR2Key === "string" && body.inkR2Key.startsWith(`ink/${date}/`)
           ? body.inkR2Key
           : null;
-      const inkSha256 = webReader
-        ? keptInk?.ink_sha256 ?? null
-        : !deleted && typeof body.inkSha256 === "string" ? body.inkSha256 : null;
-      const inkBytes = webReader
-        ? keptInk?.ink_bytes ?? 0
-        : !deleted && typeof body.inkBytes === "number" && Number.isSafeInteger(body.inkBytes) && body.inkBytes >= 0
+      const inkSha256 = !deleted && typeof body.inkSha256 === "string" ? body.inkSha256 : null;
+      const inkBytes =
+        !deleted && typeof body.inkBytes === "number" && Number.isSafeInteger(body.inkBytes) && body.inkBytes >= 0
           ? body.inkBytes
           : 0;
       const itemsJson =
@@ -438,9 +433,15 @@ export async function handleSyncRequest(
         if (inkR2Key && existing.ink_r2_key !== inkR2Key) await runtime.blobs.delete(inkR2Key);
         return jsonResponse({ conflict: true, day: formatDayDto(existing) }, 409);
       }
-      // After the version check: a browser save based on an older page must get 409 and retry.
-      const webProblem = webReader ? browserItemsProblem(keptInk?.items_json ?? null, itemsJson) : null;
+      // After the version check, so a browser save based on an older page gets 409 and reloads.
+      const webProblem = webReader && !deleted ? browserItemsProblem(itemsJson) : null;
       if (webProblem) return jsonResponse({ error: webProblem }, 400);
+      // A browser write that changes only text keeps the last app write's version, so the app can
+      // merge that text into unsynced edits (WebTextMerge). Any other write counts as an app write.
+      const live = existing && existing.deleted === 0 ? existing : null;
+      const textOnly =
+        webReader && !deleted && inkR2Key === (live?.ink_r2_key ?? null) &&
+        onlyTextChanged(live?.items_json ?? null, itemsJson);
 
       const applied = await runtime.db.run(
         `INSERT INTO days (date, updated_at, synced_at, deleted, ink_r2_key, ink_sha256, ink_bytes, items_json, items_sha256, app_updated_at)
@@ -466,7 +467,7 @@ export async function handleSyncRequest(
           inkBytes,
           itemsJson,
           itemsSha256,
-          webReader ? existing?.app_updated_at ?? null : body.updatedAt,
+          textOnly ? existing?.app_updated_at ?? null : body.updatedAt,
           base,
         ],
       );

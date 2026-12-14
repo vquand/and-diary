@@ -442,7 +442,8 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     assert.equal((await read("/v1/settings", { method: "PUT", body: "{}" })).status, 401);
     assert.equal((await read("/v1/web/sessions", { method: "DELETE" })).status, 401);
 
-    // A browser may change a day's items, but the stored ink stays and it cannot delete the day.
+    // A browser edits a day like the app does. A text-only change keeps the app's version for the
+    // tablet's merge; anything else counts as an app write.
     const inkBytes = new Uint8Array([0x41, 0x44, 0x49, 0x31, 9]);
     const inkSha = sha256Hex(inkBytes);
     const { r2Key } = await (await call(new Request(`https://sync.example/v1/days/2026-12-01/ink?sha256=${inkSha}`, {
@@ -460,27 +461,29 @@ describe("Diary Cloudflare SQLite sync worker", () => {
       headers: { Cookie: cookie, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }));
+    type Day = { deleted: boolean; inkR2Key: string; itemsJson: string; appUpdatedAt: number };
+    const dayOf = async (res: Response) => ((await res.json()) as { day: Day }).day;
     const textItem = { id: "t", kind: "text", ref: "lora|24|ff984631", label: "hello", x: 10, y: 64, width: 300, height: 64, rotation: 0 };
+    const ink = { inkR2Key: r2Key, inkSha256: inkSha, inkBytes: 5 };
     // Same sticker, re-serialised by the browser, plus a text item.
     const text = JSON.stringify([...JSON.parse(sticker), textItem]);
-    assert.equal((await webPut({ updatedAt: 20, itemsJson: "{oops", baseUpdatedAt: 10 })).status, 400);
-    assert.equal((await webPut({ updatedAt: 20, itemsJson: "[]", baseUpdatedAt: 10 })).status, 400); // dropped the sticker
-    assert.equal((await webPut({ updatedAt: 20, itemsJson: JSON.stringify([...JSON.parse(sticker), { ...textItem, x: "1" }]), baseUpdatedAt: 10 })).status, 400);
-    const typed = await webPut({ updatedAt: 20, deleted: true, inkR2Key: null, itemsJson: text, baseUpdatedAt: 10 });
+    assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: "{oops", baseUpdatedAt: 10 })).status, 400);
+    assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: JSON.stringify([{ ...textItem, x: "1" }]), baseUpdatedAt: 10 })).status, 400);
+    assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: JSON.stringify([{ ...textItem, kind: "poster" }]), baseUpdatedAt: 10 })).status, 400);
+    const typed = await webPut({ updatedAt: 20, ...ink, itemsJson: text, baseUpdatedAt: 10 });
     assert.equal(typed.status, 200);
-    const day = ((await typed.json()) as { day: { deleted: boolean; inkR2Key: string; inkBytes: number; itemsJson: string; appUpdatedAt: number } }).day;
-    assert.deepEqual([day.deleted, day.inkR2Key, day.inkBytes, day.itemsJson, day.appUpdatedAt], [false, r2Key, 5, text, 10]);
-    assert.equal((await webPut({ updatedAt: 30, itemsJson: sticker, baseUpdatedAt: 10 })).status, 409);
-    // The app adds a sticker; a browser still on version 20 gets 409 (and retries), not 400.
-    const twoStickers = JSON.stringify([...JSON.parse(text), { ...JSON.parse(sticker)[0], id: "s2" }]);
-    assert.equal((await call(new Request("https://sync.example/v1/days/2026-12-01", {
-      method: "PUT",
-      headers: authHeaders(token, { "Content-Type": "application/json" }),
-      body: JSON.stringify({ updatedAt: 25, inkR2Key: r2Key, inkSha256: inkSha, inkBytes: 5, itemsJson: twoStickers, baseUpdatedAt: 20 }),
-    }))).status, 200);
-    assert.equal((await webPut({ updatedAt: 30, itemsJson: text, baseUpdatedAt: 20 })).status, 409);
-    assert.equal((await read(`/v1/days/2026-12-01/ink?sha256=${inkSha}`, { method: "PUT", body: "x" })).status, 401);
-    assert.equal((await read("/v1/pins/2026-12-01", { method: "PUT", body: "{}" })).status, 401);
+    const day = await dayOf(typed);
+    assert.deepEqual([day.deleted, day.inkR2Key, day.itemsJson, day.appUpdatedAt], [false, r2Key, text, 10]);
+    assert.equal((await webPut({ updatedAt: 30, ...ink, itemsJson: sticker, baseUpdatedAt: 10 })).status, 409);
+    // Dropping the sticker is the browser's own edit: an app write from then on.
+    const unstuck = await dayOf(await webPut({ updatedAt: 25, ...ink, itemsJson: JSON.stringify([textItem]), baseUpdatedAt: 20 }));
+    assert.equal(unstuck.appUpdatedAt, 25);
+    // The browser uploads ink and media, sets pins, and deletes the day.
+    assert.equal((await read(`/v1/days/2026-12-01/ink?sha256=${inkSha}`, { method: "PUT", body: inkBytes })).status, 200);
+    assert.equal((await read(`/v1/media/2026-12-01/a.webp?updatedAt=30&sha256=${inkSha}`, { method: "PUT", body: inkBytes })).status, 200);
+    assert.equal((await read("/v1/pins/2026-12-01", { method: "PUT", body: JSON.stringify({ updatedAt: 30, pinCode: 2 }) })).status, 200);
+    const gone = await dayOf(await webPut({ updatedAt: 40, deleted: true, baseUpdatedAt: 25 }));
+    assert.equal(gone.deleted, true);
 
     // The app can sign every browser out.
     const revoke = await call(new Request("https://sync.example/v1/web/sessions", {

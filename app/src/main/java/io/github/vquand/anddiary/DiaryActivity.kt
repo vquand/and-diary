@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.Toast
 import dev.gpui.mobile.GpuiPlatformView
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -206,6 +207,15 @@ class DiaryActivity : NativeActivity() {
             activity.runOnUiThread {
                 SyncSettingsDialog.show(activity, DiarySettings.palette(activity)) {
                     notifySyncStatusChanged()
+                }
+            }
+        }
+
+        @JvmStatic
+        fun scanWebSignIn(activity: Activity) {
+            activity.runOnUiThread {
+                WebSignIn.scan(activity) { _, message ->
+                    activity.runOnUiThread { Toast.makeText(activity, message, Toast.LENGTH_LONG).show() }
                 }
             }
         }
