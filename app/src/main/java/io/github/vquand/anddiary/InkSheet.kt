@@ -1731,6 +1731,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             readable = false
             pendingHistoryAction = null
             cancelGesture()
+            // Not in cancelGesture: every mouse click starts with it, and the polygon spans clicks.
+            cancelMousePolygon()
             loadingBitmaps.clear()
             preloadWaiters.clear()
             pendingPreloadedContours.clear()

@@ -153,11 +153,11 @@ internal interface SyncTransport {
 /** Merging text typed in the web companion into a page this device changed meanwhile. */
 internal object WebTextMerge {
     /**
-     * The server copy is this device's base version plus browser changes, which the Worker limits
-     * to `text` items. Both null: only a browser has written the day.
+     * The server copy is the app write this device is based on plus browser changes, which the Worker
+     * limits to `text` items. Both null: no app has written the day yet.
      */
     fun applies(local: LocalDayMeta, remote: RemoteDay): Boolean =
-        !remote.deleted && remote.appUpdatedAt != RemoteDay.UNKNOWN && remote.appUpdatedAt == local.baseUpdatedAt
+        !remote.deleted && remote.appUpdatedAt != RemoteDay.UNKNOWN && remote.appUpdatedAt == local.baseAppUpdatedAt
 
     /**
      * Local items win, except text: its words, style and size come from the browser, its place and
@@ -559,6 +559,11 @@ internal data class LocalDayMeta(
     val fingerprint: String? = null,
     /** The server updatedAt this device last applied or pushed; a push based on anything else is a conflict. */
     val baseUpdatedAt: Long? = null,
+    /**
+     * That server version's [RemoteDay.appUpdatedAt]. A newer server copy with the same value differs
+     * only by browser text, so [WebTextMerge] can fold it in.
+     */
+    val baseAppUpdatedAt: Long? = null,
 )
 
 internal data class LocalPinMeta(
@@ -652,7 +657,16 @@ internal class SyncMetaStore private constructor(filesDir: File) {
                         itemsSha256 = o.optString("itemsSha256", "").takeIf { it.isNotEmpty() },
                         fingerprint = o.optString("fingerprint", "").takeIf { it.isNotEmpty() },
                         baseUpdatedAt = if (o.has("base") && !o.isNull("base")) o.getLong("base") else null,
-                    )
+                    ).let { meta ->
+                        // Saved before the web companion: every base so far was an app's own write.
+                        meta.copy(
+                            baseAppUpdatedAt = when {
+                                !o.has("baseApp") -> meta.baseUpdatedAt
+                                o.isNull("baseApp") -> null
+                                else -> o.getLong("baseApp")
+                            },
+                        )
+                    }
                 }
             }
             root.optJSONObject("pins")?.let { pinsObj ->
@@ -699,7 +713,8 @@ internal class SyncMetaStore private constructor(filesDir: File) {
                     .put("inkSha256", d.inkSha256 ?: JSONObject.NULL)
                     .put("itemsSha256", d.itemsSha256 ?: JSONObject.NULL)
                     .put("fingerprint", d.fingerprint ?: JSONObject.NULL)
-                    .put("base", d.baseUpdatedAt ?: JSONObject.NULL),
+                    .put("base", d.baseUpdatedAt ?: JSONObject.NULL)
+                    .put("baseApp", d.baseAppUpdatedAt ?: JSONObject.NULL),
             )
         }
         root.put("days", daysObj)
@@ -834,6 +849,7 @@ internal class CloudflareSyncEngine(
                 inkSha256 = if (deleted) null else prev?.inkSha256,
                 itemsSha256 = if (deleted) null else prev?.itemsSha256,
                 baseUpdatedAt = prev?.baseUpdatedAt,
+                baseAppUpdatedAt = prev?.baseAppUpdatedAt,
             )
         }
     }
@@ -943,6 +959,7 @@ internal class CloudflareSyncEngine(
                             dirty = true,
                             deleted = true,
                             baseUpdatedAt = prev.baseUpdatedAt,
+                            baseAppUpdatedAt = prev.baseAppUpdatedAt,
                         )
                     }
                 } else if (prev.deleted || prev.inkSha256 != inkHash || prev.itemsSha256 != itemsHash) {
@@ -954,6 +971,7 @@ internal class CloudflareSyncEngine(
                         itemsSha256 = itemsHash,
                         fingerprint = fingerprint,
                         baseUpdatedAt = prev.baseUpdatedAt,
+                        baseAppUpdatedAt = prev.baseAppUpdatedAt,
                     )
                 } else if (prev.fingerprint != fingerprint) {
                     snap.days[dateStr] = prev.copy(fingerprint = fingerprint)
@@ -1057,7 +1075,7 @@ internal class CloudflareSyncEngine(
             // the upgrade and not yet pushed are not lost. The push then carries the learned base.
             if (local != null && local.baseUpdatedAt == null && local.dirty && local.updatedAt >= remoteDay.updatedAt) {
                 metaStore.update(durable = false) { snap ->
-                    snap.days[remoteDay.date]?.let { snap.days[remoteDay.date] = it.copy(baseUpdatedAt = remoteDay.updatedAt) }
+                    snap.days[remoteDay.date]?.let { snap.days[remoteDay.date] = it.copy(baseUpdatedAt = remoteDay.updatedAt, baseAppUpdatedAt = remoteDay.appUpdatedAt) }
                 }
                 continue
             }
@@ -1200,6 +1218,7 @@ internal class CloudflareSyncEngine(
                         dirty = false,
                         deleted = true,
                         baseUpdatedAt = remote.updatedAt,
+                        baseAppUpdatedAt = remote.appUpdatedAt,
                     )
                     snap.media.keys.removeAll { it.startsWith("$dateStr/") }
                 }
@@ -1309,6 +1328,7 @@ internal class CloudflareSyncEngine(
                     itemsSha256 = appliedItemsHash,
                     fingerprint = fingerprint,
                     baseUpdatedAt = remote.updatedAt,
+                    baseAppUpdatedAt = remote.appUpdatedAt,
                 )
                 snap.media.keys.removeAll { it.startsWith("$dateStr/") && it.removePrefix("$dateStr/") !in referencedRefs }
             }
@@ -1404,6 +1424,7 @@ internal class CloudflareSyncEngine(
                             dirty = false,
                             deleted = true,
                             baseUpdatedAt = res.row.updatedAt,
+                            baseAppUpdatedAt = res.row.appUpdatedAt,
                         )
                         snap.media.keys.removeAll { it.startsWith("$dateStr/") }
                     }
@@ -1491,6 +1512,7 @@ internal class CloudflareSyncEngine(
                         itemsSha256 = itemsSha,
                         fingerprint = fingerprint,
                         baseUpdatedAt = res.row.updatedAt,
+                        baseAppUpdatedAt = res.row.appUpdatedAt,
                     )
                     orphans.forEach { snap.media.remove(it) }
                 }
@@ -1562,6 +1584,7 @@ internal class CloudflareSyncEngine(
                         itemsSha256 = itemsSha,
                         fingerprint = fingerprint,
                         baseUpdatedAt = remote.updatedAt,
+                        baseAppUpdatedAt = remote.appUpdatedAt,
                     )
                 }
                 onDayApplied(date)
@@ -1570,7 +1593,7 @@ internal class CloudflareSyncEngine(
             }
         } else {
             metaStore.update(durable = false) { snap ->
-                snap.days[dateStr] = local.copy(baseUpdatedAt = remote.updatedAt)
+                snap.days[dateStr] = local.copy(baseUpdatedAt = remote.updatedAt, baseAppUpdatedAt = remote.appUpdatedAt)
             }
         }
         return true
