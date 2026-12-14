@@ -408,7 +408,7 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     assert.deepEqual([row().updated_at, row().items_json], [250, '["race"]']);
   });
 
-  it("pairs a browser through the app and gives it read-only access", async () => {
+  it("pairs a browser through the app and lets it read and type text only", async () => {
     const { call, token, rewindClock } = createSqliteTestHarness();
     const post = (p: string, body: unknown, headers: Record<string, string> = {}) =>
       call(new Request(`https://sync.example${p}`, {
@@ -441,6 +441,33 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     assert.equal((await read("/v1/changes?since=0")).status, 200);
     assert.equal((await read("/v1/settings", { method: "PUT", body: "{}" })).status, 401);
     assert.equal((await read("/v1/web/sessions", { method: "DELETE" })).status, 401);
+
+    // A browser may change a day's items, but the stored ink stays and it cannot delete the day.
+    const inkBytes = new Uint8Array([0x41, 0x44, 0x49, 0x31, 9]);
+    const inkSha = sha256Hex(inkBytes);
+    const { r2Key } = await (await call(new Request(`https://sync.example/v1/days/2026-12-01/ink?sha256=${inkSha}`, {
+      method: "PUT", headers: authHeaders(token), body: inkBytes,
+    }))).json() as { r2Key: string };
+    const appPut = await call(new Request("https://sync.example/v1/days/2026-12-01", {
+      method: "PUT",
+      headers: authHeaders(token, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ updatedAt: 10, inkR2Key: r2Key, inkSha256: inkSha, inkBytes: 5, itemsJson: "[]", baseUpdatedAt: null }),
+    }));
+    assert.equal(appPut.status, 200);
+    const webPut = (body: unknown) => call(new Request("https://sync.example/v1/days/2026-12-01", {
+      method: "PUT",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }));
+    const text = '[{"id":"t","kind":"text","label":"hello"}]';
+    assert.equal((await webPut({ updatedAt: 20, itemsJson: "{oops", baseUpdatedAt: 10 })).status, 400);
+    const typed = await webPut({ updatedAt: 20, deleted: true, inkR2Key: null, itemsJson: text, baseUpdatedAt: 10 });
+    assert.equal(typed.status, 200);
+    const day = ((await typed.json()) as { day: { deleted: boolean; inkR2Key: string; inkBytes: number; itemsJson: string } }).day;
+    assert.deepEqual([day.deleted, day.inkR2Key, day.inkBytes, day.itemsJson], [false, r2Key, 5, text]);
+    assert.equal((await webPut({ updatedAt: 30, itemsJson: "[]", baseUpdatedAt: 10 })).status, 409);
+    assert.equal((await read(`/v1/days/2026-12-01/ink?sha256=${inkSha}`, { method: "PUT", body: "x" })).status, 401);
+    assert.equal((await read("/v1/pins/2026-12-01", { method: "PUT", body: "{}" })).status, 401);
 
     // The app can sign every browser out.
     const revoke = await call(new Request("https://sync.example/v1/web/sessions", {

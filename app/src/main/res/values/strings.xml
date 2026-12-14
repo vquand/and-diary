@@ -147,12 +147,12 @@
     <string name="sync_failed_generic">Could not sync with Cloudflare.</string>
     <string name="sync_use_built_in">Use this build\'s Worker</string>
     <string name="web_section_title">Web companion</string>
-    <string name="web_section_hint">Open %1$s in a browser, then scan the code it shows. Browsers can read your diary but not change it.</string>
+    <string name="web_section_hint">Open %1$s in a browser, then scan the code it shows. Browsers can read your diary and add typed text, but not ink, media, or deletions.</string>
     <string name="web_scan">Sign in a browser</string>
     <string name="web_sign_out_all">Sign out all browsers</string>
     <string name="web_not_a_code">That is not a Diary sign-in code.</string>
     <string name="web_confirm_title">Sign in this browser?</string>
-    <string name="web_confirm_message">The browser should show the code %1$s. It will be able to read every synced page for 30 days.</string>
+    <string name="web_confirm_message">The browser should show the code %1$s. For 30 days it can read every synced page and add typed text.</string>
     <string name="web_confirm_allow">Allow</string>
     <string name="web_confirm_cancel">Cancel</string>
     <string name="web_signed_in">Browser signed in.</string>

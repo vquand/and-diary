@@ -1,5 +1,5 @@
 -- Web companion: a browser shows a QR code, the paired Android app approves it with the
--- sync token, and the browser then gets a read-only session cookie.
+-- sync token, and the browser then gets a session cookie that reads days and types text.
 
 CREATE TABLE IF NOT EXISTS web_pairings (
   code TEXT PRIMARY KEY,

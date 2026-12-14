@@ -1175,7 +1175,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             PaperItemKind.PHOTO -> "image/*"
             PaperItemKind.VIDEO -> "video/*"
             PaperItemKind.AUDIO -> "audio/*"
-            PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE, PaperItemKind.SONG -> return
+            PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE, PaperItemKind.SONG, PaperItemKind.TEXT -> return
         }
         activity.launchMediaPicker(mime) { uri ->
             if (uri != null) importMediaAsync(uri, kind)

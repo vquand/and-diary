@@ -1526,6 +1526,17 @@ class DiaryCoreTests {
     }
 
     @Test
+    fun typedTextItemsFromTheWebRoundTrip() {
+        // Shape written by sync-worker/web/app.js.
+        val json = """[{"id":"t1","kind":"text","ref":"","label":"Hello\nworld","durationMs":0,"x":64,"y":70,"width":800,"height":128,"rotation":0,"score":0}]"""
+        val item = PaperItemsStore.decodeItemsJson(json).single()
+        assertEquals(PaperItemKind.TEXT, item.kind)
+        assertEquals("Hello\nworld", item.label)
+        assertTrue(item.kind.isFixedSize)
+        assertEquals(item, PaperItemsStore.decodeItemsJson(PaperItemsStore.encodeItemsJson(listOf(item))).single())
+    }
+
+    @Test
     fun webPairingReadsOnlyDiarySignInCodes() {
         val code = "0123456789abcdef0123456789abcdef"
         assertEquals(code, WebPairing.codeFrom(" diary-pair:$code\n"))

@@ -21,8 +21,9 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .month h2 { font-size: 16px; margin: 0 0 6px; }
 .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; font-size: 13px; }
 .grid .dow { color: var(--muted); font-size: 11px; }
-.grid .day { position: relative; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
-.grid a.day { color: var(--text); font-weight: 700; background: var(--wash); text-decoration: none; }
+.grid .day { position: relative; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); text-decoration: none; }
+.grid .day.has { color: var(--text); font-weight: 700; background: var(--wash); }
+.grid .day.today { box-shadow: inset 0 0 0 2px var(--accent); }
 .grid a.day:hover, .grid a.day:focus-visible { outline: 2px solid var(--accent); }
 .grid .day img { position: absolute; right: -2px; top: -2px; width: 18px; height: 18px; }
 .sheet-wrap { overflow-x: auto; }
@@ -33,3 +34,6 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .card { background: #eee5d5; border: 1px solid #e0d7c6; border-radius: 8px; padding: 6px 10px; font-size: 14px; }
 .card small { color: #736c60; }
 .card audio { width: 100%; margin-top: 4px; }
+.sheet { cursor: text; }
+.item.text { display: block; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.editor { position: absolute; z-index: 1; margin: 0; padding: 0; border: none; outline: 1px dashed #984631; background: rgb(248 243 232 / .85); color: #302e29; font-family: inherit; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }

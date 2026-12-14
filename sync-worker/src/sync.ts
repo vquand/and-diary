@@ -120,6 +120,14 @@ export async function verifyBearerToken(
   return nodeTimingSafeEqual(new Uint8Array(providedHash), new Uint8Array(expectedHash));
 }
 
+function isJsonArray(text: string): boolean {
+  try {
+    return Array.isArray(JSON.parse(text));
+  } catch {
+    return false;
+  }
+}
+
 // A malformed %-escape would throw and surface as a 500; map it to an invalid value instead.
 function safeDecode(value: string): string {
   try {
@@ -230,12 +238,12 @@ export async function handleSyncRequest(
     request.headers.get("Authorization"),
     token,
   );
-  // A paired browser may read (every GET below) but never write or manage pairing.
-  const webReader =
-    !authorized &&
-    method === "GET" &&
-    !path.startsWith("/v1/web/") &&
-    (await hasWebSession(request, runtime.db, now()));
+  // A paired browser may read (every GET below) and change a day's items (typed text), but never
+  // upload ink or media, delete a day, or manage pairing.
+  const webAllowed =
+    (method === "GET" && !path.startsWith("/v1/web/")) ||
+    (method === "PUT" && /^\/v1\/days\/[^/]+$/.test(path));
+  const webReader = !authorized && webAllowed && (await hasWebSession(request, runtime.db, now()));
   if (!authorized && !webReader) {
     return jsonResponse({ error: "Unauthorized" }, 401);
   }
@@ -368,15 +376,24 @@ export async function handleSyncRequest(
         return jsonResponse({ error: "Invalid baseUpdatedAt" }, 400);
       }
 
-      const deleted = body.deleted === true;
-      const inkR2Key =
-        !deleted && typeof body.inkR2Key === "string" && body.inkR2Key.startsWith(`ink/${date}/`)
+      const existing = await runtime.db.get<DayRow>(
+        "SELECT date, updated_at, synced_at, deleted, ink_r2_key, ink_sha256, ink_bytes, items_json, items_sha256 FROM days WHERE date = ?",
+        [date],
+      );
+      // A browser may only change the items: it keeps the stored ink and can never delete a day.
+      const keptInk = webReader && existing && existing.deleted === 0 ? existing : null;
+      const deleted = !webReader && body.deleted === true;
+      const inkR2Key = webReader
+        ? keptInk?.ink_r2_key ?? null
+        : !deleted && typeof body.inkR2Key === "string" && body.inkR2Key.startsWith(`ink/${date}/`)
           ? body.inkR2Key
           : null;
-      const inkSha256 =
-        !deleted && typeof body.inkSha256 === "string" ? body.inkSha256 : null;
-      const inkBytes =
-        !deleted && typeof body.inkBytes === "number" && Number.isSafeInteger(body.inkBytes) && body.inkBytes >= 0
+      const inkSha256 = webReader
+        ? keptInk?.ink_sha256 ?? null
+        : !deleted && typeof body.inkSha256 === "string" ? body.inkSha256 : null;
+      const inkBytes = webReader
+        ? keptInk?.ink_bytes ?? 0
+        : !deleted && typeof body.inkBytes === "number" && Number.isSafeInteger(body.inkBytes) && body.inkBytes >= 0
           ? body.inkBytes
           : 0;
       const itemsJson =
@@ -385,11 +402,10 @@ export async function handleSyncRequest(
           : null;
       const itemsSha256 =
         !deleted && typeof body.itemsSha256 === "string" ? body.itemsSha256 : null;
+      if (webReader && itemsJson !== null && !isJsonArray(itemsJson)) {
+        return jsonResponse({ error: "itemsJson must be a JSON array" }, 400);
+      }
 
-      const existing = await runtime.db.get<DayRow>(
-        "SELECT date, updated_at, synced_at, deleted, ink_r2_key, ink_sha256, ink_bytes, items_json, items_sha256 FROM days WHERE date = ?",
-        [date],
-      );
       // Optimistic concurrency: the write only lands on the exact version the device started from,
       // so an offline edit of old content can never silently replace another device's newer edit.
       if (existing && existing.updated_at !== base) {

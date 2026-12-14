@@ -1,4 +1,4 @@
-// Read-only web view of the diary. Signs in by pairing with the Android app (see src/web.ts),
+// Web view of the diary: reads every synced day and lets you type text onto a page. Signs in by pairing with the Android app (see src/web.ts),
 // then reads the same /v1 sync API the app uses, with a session cookie instead of the token.
 import { qrSvg } from "./qr.js";
 import { decodeInkFile } from "./ink.js";
@@ -9,7 +9,7 @@ const logoutBtn = document.getElementById("logout");
 const PIN_FILES = [null, "star", "heart", "flower", "sun", "important", "cat", "dog", "slime", "dragon", "sunrise", "rain", "mist", "cloud"];
 const PAPER_RULE = "#e0d7c6";
 
-let days = null; // Map date -> day DTO
+let days = null; // Map date -> day DTO, deleted rows included (their updatedAt is the write base)
 let pins = new Map(); // date -> pin code
 let pairRun = 0;
 let catalogs = null;
@@ -89,11 +89,17 @@ async function pair() {
 
 async function load() {
   const changes = await (await get("/v1/changes?since=0")).json();
-  days = new Map();
-  for (const d of changes.days) if (!d.deleted && (d.inkR2Key || d.itemsJson)) days.set(d.date, d);
+  days = new Map(changes.days.map((d) => [d.date, d]));
   pins = new Map();
   for (const p of changes.pins) if (!p.deleted && p.pinCode) pins.set(p.date, p.pinCode);
 }
+
+const hasEntry = (date) => {
+  const d = days.get(date);
+  return !!d && !d.deleted && !!(d.inkR2Key || d.itemsJson);
+};
+
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 function pinImg(code) {
   const name = PIN_FILES[code];
@@ -106,11 +112,10 @@ function pinImg(code) {
 
 function showCalendar() {
   titleEl.textContent = "";
-  const months = new Set([...days.keys(), ...pins.keys()].map((d) => d.slice(0, 7)));
-  if (!months.size) {
-    show(el("p", "muted", "No synced days yet. Sync from the app, then reload."));
-    return;
-  }
+  const today = isoDate(new Date());
+  const entries = [...days.keys()].filter(hasEntry);
+  // Today's month is always there, so there is somewhere to start typing.
+  const months = new Set([today, ...entries, ...pins.keys()].map((d) => d.slice(0, 7)));
   const wrap = el("div", "months");
   for (const ym of [...months].sort().reverse()) {
     const [y, m] = ym.split("-").map(Number);
@@ -123,8 +128,10 @@ function showCalendar() {
     const count = new Date(y, m, 0).getDate();
     for (let d = 1; d <= count; d++) {
       const date = `${ym}-${String(d).padStart(2, "0")}`;
-      const cell = days.has(date) ? el("a", "day", String(d)) : el("span", "day", String(d));
-      if (days.has(date)) cell.href = `#${date}`;
+      const cell = el("a", "day", String(d));
+      cell.href = `#${date}`;
+      if (hasEntry(date)) cell.classList.add("has");
+      if (date === today) cell.classList.add("today");
       const pin = pins.has(date) && pinImg(pins.get(date));
       if (pin) cell.append(pin);
       grid.append(cell);
@@ -153,6 +160,8 @@ const mediaUrl = (date, ref) => `/v1/media/${date}/${encodeURIComponent(ref)}`;
 
 function itemNode(item, date, cat, k, density) {
   const node = el("div", "item");
+  node.dataset.kind = item.kind;
+  node.dataset.id = item.id;
   const s = node.style;
   s.left = `${item.x * k}px`;
   s.top = `${item.y * k}px`;
@@ -223,6 +232,12 @@ function itemNode(item, date, cat, k, density) {
     case "song":
       card(`♪ ${item.label || "Song"}`, `${item.durationMs} 字${item.score > 0 ? ` · ${item.score}%` : ""}`);
       break;
+    case "text":
+      node.classList.add("text");
+      node.textContent = item.label;
+      s.fontSize = `${TEXT_SIZE_DP * density * k}px`;
+      s.lineHeight = `${LINE_DP * density * k}px`;
+      break;
     case "contour":
       card(item.label || "Contour");
       break;
@@ -258,26 +273,70 @@ function drawStrokes(ctx, strokes) {
   }
 }
 
-async function showDay(date) {
-  const day = days.get(date);
-  titleEl.textContent = new Date(`${date}T00:00`).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
-  if (!day) {
-    show(el("p", "muted", "Nothing written on this day."));
-    return;
+// Typed text: the same metrics as the app's PaperItemRenderer.drawTextItem, in dp.
+const TEXT_SIZE_DP = 20;
+const LINE_DP = 32;
+
+function parseItems(day) {
+  if (!day || day.deleted || !day.itemsJson) return [];
+  try {
+    const items = JSON.parse(day.itemsJson);
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
   }
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Writes the day's items as `mutate` changes them. The server keeps the ink and only accepts a
+ * write based on the version it holds, so on a conflict this re-applies `mutate` to the newer copy.
+ */
+async function saveItems(date, mutate) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = days.get(date) ?? null;
+    const items = mutate(parseItems(row));
+    const itemsJson = items.length ? JSON.stringify(items) : null;
+    const res = await fetch(`/v1/days/${date}`, {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        updatedAt: Math.max(Date.now(), (row?.updatedAt ?? 0) + 1),
+        itemsJson,
+        itemsSha256: itemsJson ? await sha256Hex(itemsJson) : null,
+        baseUpdatedAt: row ? row.updatedAt : null,
+      }),
+    });
+    if (res.status === 401) throw new AuthError();
+    const body = await res.json().catch(() => ({}));
+    if (body.day) days.set(date, body.day);
+    if (res.ok) return;
+    if (res.status !== 409) throw new Error(body.error || `HTTP ${res.status}`);
+  }
+  throw new Error("The page kept changing on another device. Try again.");
+}
+
+async function showDay(date) {
+  titleEl.textContent = new Date(`${date}T00:00`).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   show(el("p", "muted", "Loading…"));
   const density = Number(localStorage.getItem("density")) || 2;
-  let items = [];
-  try {
-    items = day.itemsJson ? JSON.parse(day.itemsJson) : [];
-  } catch {
-    items = [];
-  }
+  const day = days.get(date);
   const [strokes, cat] = await Promise.all([
-    day.inkR2Key ? get(`/v1/days/${date}/ink`).then((r) => r.arrayBuffer()).then(decodeInkFile) : [],
+    day && !day.deleted && day.inkR2Key ? get(`/v1/days/${date}/ink`).then((r) => r.arrayBuffer()).then(decodeInkFile) : [],
     loadCatalogs(),
   ]);
   if (location.hash.slice(1) !== date) return; // navigated away while loading
+  renderDay(date, strokes, cat, density);
+}
+
+function renderDay(date, strokes, cat, density) {
+  const items = parseItems(days.get(date));
+  const rerender = () => renderDay(date, strokes, cat, density);
 
   // Page coordinates are the tablet's pixels; fit them to this window, never above 1 dp = 1 CSS px.
   let maxX = 0;
@@ -292,9 +351,11 @@ async function showDay(date) {
       maxY = Math.max(maxY, p.y + st.size);
     }
   }
-  const pageW = Math.max(maxX + 32 * density, 600 * density);
-  const pageH = maxY + 96 * density;
-  const k = Math.min(1 / density, (main.clientWidth - 32) / pageW);
+  const avail = main.clientWidth - 32;
+  const pageW = Math.max(maxX + 32 * density, 600 * density, avail * density);
+  const k = Math.min(1 / density, avail / pageW);
+  // Leave room below the content to type.
+  const pageH = Math.max(maxY + 96 * density, (window.innerHeight - 140) / k);
 
   const sheet = el("div", "sheet");
   sheet.style.width = `${pageW * k}px`;
@@ -326,9 +387,86 @@ async function showDay(date) {
   }));
   sheet.append(layer((ctx) => drawStrokes(ctx, strokes)));
 
+  const status = el("p", "muted", "Click the page to type, or click your text to change it. Ctrl+Enter or clicking away saves; Esc cancels.");
+  let editing = false;
+
+  const openEditor = (item, x, y) => {
+    editing = true;
+    const line = LINE_DP * density * k;
+    const ta = el("textarea", "editor");
+    ta.setAttribute("aria-label", "Text on the page");
+    ta.value = item?.label ?? "";
+    const width = item ? item.width * k : Math.max(160 * density * k, Math.min(480 * density * k, pageW * k - x * k - 16 * density * k));
+    Object.assign(ta.style, {
+      left: `${x * k}px`,
+      top: `${y * k}px`,
+      width: `${width}px`,
+      fontSize: `${TEXT_SIZE_DP * density * k}px`,
+      lineHeight: `${line}px`,
+    });
+    const grow = () => {
+      ta.style.height = "0";
+      ta.style.height = `${Math.max(1, Math.ceil((ta.scrollHeight - 1) / line)) * line}px`;
+    };
+    if (item) sheet.querySelector(`[data-id="${CSS.escape(item.id)}"]`)?.remove();
+    sheet.append(ta);
+    grow();
+    ta.focus();
+
+    let done = false;
+    const finish = async (save) => {
+      if (done) return;
+      done = true;
+      const text = ta.value.replace(/\s+$/, "");
+      if (!save || text === (item?.label ?? "")) return rerender();
+      const size = { width: Math.round(width / k), height: Math.round(ta.offsetHeight / k) };
+      ta.disabled = true;
+      status.textContent = "Saving…";
+      try {
+        await saveItems(date, (list) => {
+          const at = item ? list.findIndex((it) => it.id === item.id) : -1;
+          if (at >= 0 && !text) list.splice(at, 1);
+          else if (at >= 0) list[at] = { ...list[at], label: text, ...size };
+          else if (text) {
+            list.push({ id: item?.id ?? crypto.randomUUID(), kind: "text", ref: "", label: text, durationMs: 0, x: Math.round(x), y: Math.round(y), ...size, rotation: 0, score: 0 });
+          }
+          return list;
+        });
+        rerender();
+      } catch (error) {
+        if (error instanceof AuthError) return pair();
+        done = false;
+        ta.disabled = false;
+        ta.focus();
+        status.textContent = `Not saved: ${error.message}`;
+      }
+    };
+    ta.addEventListener("input", grow);
+    ta.addEventListener("blur", () => finish(true));
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") finish(false);
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) finish(true);
+    });
+  };
+
+  sheet.addEventListener("click", (e) => {
+    if (editing) return;
+    const hit = e.target.closest(".item");
+    if (hit?.dataset.kind === "text") {
+      const item = items.find((it) => it.id === hit.dataset.id);
+      if (item) openEditor(item, item.x, item.y);
+      return;
+    }
+    if (hit) return; // stickers, photos, media keep their own clicks
+    const box = sheet.getBoundingClientRect();
+    const x = (e.clientX - box.left) / k;
+    const y = Math.floor((e.clientY - box.top) / k / (LINE_DP * density)) * LINE_DP * density; // snap to a ruled line
+    openEditor(null, x, y);
+  });
+
   const wrap = el("div", "sheet-wrap");
   wrap.append(sheet);
-  show(wrap);
+  show(status, wrap);
 }
 
 // ---- Routing -------------------------------------------------------------------------------

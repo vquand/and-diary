@@ -9,6 +9,10 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.util.LruCache
 
 internal class PaperItemRenderer(
     private val density: Float,
@@ -71,6 +75,11 @@ internal class PaperItemRenderer(
         color = paperPalette.muted
         textSize = 11f * density
     }
+    private val textItemPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = paperPalette.text
+        textSize = TEXT_SIZE_DP * density
+    }
+    private val textLayouts = LruCache<String, StaticLayout>(64)
     private val rect = RectF()
     private val boxRect = RectF()
     private val pillRect = RectF()
@@ -233,6 +242,8 @@ internal class PaperItemRenderer(
                 }
             }
 
+            PaperItemKind.TEXT -> drawTextItem(canvas, item)
+
             PaperItemKind.WASHI_TAPE -> {
                 val bmp = itemsStore.cachedBitmap(item)
                 val edgeStyle = item.washiEdgeStyle
@@ -261,6 +272,31 @@ internal class PaperItemRenderer(
         if (rotated) {
             canvas.restoreToCount(saveCount)
         }
+    }
+
+    /**
+     * Same metrics as the web companion's editor (sync-worker/web/app.js): 20dp text on 32dp lines,
+     * each line centred in its 32dp band, so typed text sits on the page's rules on both.
+     */
+    private fun drawTextItem(canvas: Canvas, item: PaperItem) {
+        val width = item.width.toInt().coerceAtLeast(1)
+        val key = "$width|${item.label}"
+        val layout = textLayouts.get(key) ?: run {
+            val metrics = textItemPaint.fontMetrics
+            val natural = metrics.descent - metrics.ascent
+            StaticLayout.Builder.obtain(item.label, 0, item.label.length, textItemPaint, width)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setIncludePad(false)
+                .setLineSpacing(LINE_HEIGHT_DP * density - natural, 1f)
+                .build()
+                .also { textLayouts.put(key, it) }
+        }
+        val metrics = textItemPaint.fontMetrics
+        val halfLeading = (LINE_HEIGHT_DP * density - (metrics.descent - metrics.ascent)) / 2f
+        val restore = canvas.save()
+        canvas.translate(item.x, item.y + halfLeading)
+        layout.draw(canvas)
+        canvas.restoreToCount(restore)
     }
 
     fun drawWashiPreview(
@@ -304,6 +340,8 @@ internal class PaperItemRenderer(
 
     companion object {
         const val WASHI_ALPHA = 238
+        const val TEXT_SIZE_DP = 20f
+        const val LINE_HEIGHT_DP = 32f
 
         fun fillAlpha(hasTransparency: Boolean): Int = if (hasTransparency) 255 else WASHI_ALPHA
 
