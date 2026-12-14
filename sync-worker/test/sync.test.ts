@@ -448,10 +448,11 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     const { r2Key } = await (await call(new Request(`https://sync.example/v1/days/2026-12-01/ink?sha256=${inkSha}`, {
       method: "PUT", headers: authHeaders(token), body: inkBytes,
     }))).json() as { r2Key: string };
+    const sticker = '[{"id":"s","kind":"sticker","ref":"star","label":"","x":1.5,"y":2,"width":3,"height":4}]';
     const appPut = await call(new Request("https://sync.example/v1/days/2026-12-01", {
       method: "PUT",
       headers: authHeaders(token, { "Content-Type": "application/json" }),
-      body: JSON.stringify({ updatedAt: 10, inkR2Key: r2Key, inkSha256: inkSha, inkBytes: 5, itemsJson: "[]", baseUpdatedAt: null }),
+      body: JSON.stringify({ updatedAt: 10, inkR2Key: r2Key, inkSha256: inkSha, inkBytes: 5, itemsJson: sticker, baseUpdatedAt: null }),
     }));
     assert.equal(appPut.status, 200);
     const webPut = (body: unknown) => call(new Request("https://sync.example/v1/days/2026-12-01", {
@@ -459,13 +460,17 @@ describe("Diary Cloudflare SQLite sync worker", () => {
       headers: { Cookie: cookie, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }));
-    const text = '[{"id":"t","kind":"text","label":"hello"}]';
+    const textItem = { id: "t", kind: "text", ref: "lora|24|ff984631", label: "hello", x: 10, y: 64, width: 300, height: 64, rotation: 0 };
+    // Same sticker, re-serialised by the browser, plus a text item.
+    const text = JSON.stringify([...JSON.parse(sticker), textItem]);
     assert.equal((await webPut({ updatedAt: 20, itemsJson: "{oops", baseUpdatedAt: 10 })).status, 400);
+    assert.equal((await webPut({ updatedAt: 20, itemsJson: "[]", baseUpdatedAt: 10 })).status, 400); // dropped the sticker
+    assert.equal((await webPut({ updatedAt: 20, itemsJson: JSON.stringify([...JSON.parse(sticker), { ...textItem, x: "1" }]), baseUpdatedAt: 10 })).status, 400);
     const typed = await webPut({ updatedAt: 20, deleted: true, inkR2Key: null, itemsJson: text, baseUpdatedAt: 10 });
     assert.equal(typed.status, 200);
-    const day = ((await typed.json()) as { day: { deleted: boolean; inkR2Key: string; inkBytes: number; itemsJson: string } }).day;
-    assert.deepEqual([day.deleted, day.inkR2Key, day.inkBytes, day.itemsJson], [false, r2Key, 5, text]);
-    assert.equal((await webPut({ updatedAt: 30, itemsJson: "[]", baseUpdatedAt: 10 })).status, 409);
+    const day = ((await typed.json()) as { day: { deleted: boolean; inkR2Key: string; inkBytes: number; itemsJson: string; appUpdatedAt: number } }).day;
+    assert.deepEqual([day.deleted, day.inkR2Key, day.inkBytes, day.itemsJson, day.appUpdatedAt], [false, r2Key, 5, text, 10]);
+    assert.equal((await webPut({ updatedAt: 30, itemsJson: sticker, baseUpdatedAt: 10 })).status, 409);
     assert.equal((await read(`/v1/days/2026-12-01/ink?sha256=${inkSha}`, { method: "PUT", body: "x" })).status, 401);
     assert.equal((await read("/v1/pins/2026-12-01", { method: "PUT", body: "{}" })).status, 401);
 

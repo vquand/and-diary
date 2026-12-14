@@ -69,7 +69,7 @@ To sign in a browser:
 2. On the tablet, open **Settings → Cloud sync → Sign in a browser** and scan the QR code.
 3. Check that the app shows the same code as the browser, then tap **Allow**.
 
-The browser gets an `HttpOnly` session cookie for 30 days. It can read every synced day and change a day's items, which is how typed text is saved. It cannot upload or change ink or media, delete a day, or change pins or settings. **Sign out all browsers** in the same dialog ends every session. Rotating `SYNC_TOKEN` does not end web sessions.
+The browser gets an `HttpOnly` session cookie for 30 days. It can read every synced day and change a day's items, which is how typed text is saved. It cannot upload or change ink, media, stickers, or any other item, delete a day, or change pins or settings. If the tablet changed the same day before syncing, it merges the browser's text into its page instead of replacing the page. **Sign out all browsers** in the same dialog ends every session. Rotating `SYNC_TOKEN` does not end web sessions.
 
 The ink is redrawn in the browser with round, pressure-scaled lines. It is close to the tablet's pen but not identical: brush textures and the calligraphy tip are not reproduced. The page fits the tablet's pixels to the window using the screen density that the app sends when it approves the browser.
 

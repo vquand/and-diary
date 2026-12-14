@@ -1537,6 +1537,37 @@ class DiaryCoreTests {
     }
 
     @Test
+    fun browserTextMergesIntoLocalEditsInsteadOfReplacingThem() {
+        fun item(id: String, kind: PaperItemKind, label: String = "", x: Float = 0f, ref: String = "") =
+            PaperItem(id = id, kind = kind, ref = ref, label = label, durationMs = 0, x = x, y = 0f, width = 100f, height = 32f)
+        val local = listOf(
+            item("photo", PaperItemKind.PHOTO, x = 50f),       // added here since the last push
+            item("t-moved", PaperItemKind.TEXT, "old words", x = 300f),
+            item("t-gone", PaperItemKind.TEXT, "deleted in the browser"),
+        )
+        val remote = listOf(
+            item("t-moved", PaperItemKind.TEXT, "new words", x = 10f, ref = "lora|24|ff984631"),
+            item("t-new", PaperItemKind.TEXT, "typed in the browser"),
+        )
+        val merged = WebTextMerge.merge(local, remote)
+        assertEquals(listOf("photo", "t-moved", "t-new"), merged.map { it.id })
+        val moved = merged[1]
+        assertEquals("new words", moved.label)
+        assertEquals("lora|24|ff984631", moved.ref)
+        assertEquals(300f, moved.x, 0f)
+
+        fun meta(base: Long?) = LocalDayMeta(updatedAt = 5, dirty = true, deleted = false, baseUpdatedAt = base)
+        fun remoteDay(app: Long?, deleted: Boolean = false) =
+            RemoteDay("2026-12-14", 20, 1, deleted, null, null, "[]", null, appUpdatedAt = app)
+        assertTrue(WebTextMerge.applies(meta(10), remoteDay(10)))
+        assertTrue(WebTextMerge.applies(meta(null), remoteDay(null))) // only a browser wrote the day
+        assertFalse(WebTextMerge.applies(meta(10), remoteDay(12)))     // another device wrote it
+        assertFalse(WebTextMerge.applies(meta(10), remoteDay(10, deleted = true)))
+        // A Worker without the web companion never says; then nothing is merged.
+        assertFalse(WebTextMerge.applies(meta(null), remoteDay(RemoteDay.UNKNOWN)))
+    }
+
+    @Test
     fun textStyleReadsTheWebFormatAndFallsBack() {
         assertEquals(TextStyle("lora", 32f, 0xff984631.toInt()), TextStyle.parse("lora|32|ff984631"))
         assertEquals(64f, TextStyle.parse("lora|32|ff984631").lineDp, 0f)

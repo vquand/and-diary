@@ -27,12 +27,10 @@
             android:exported="false"
             android:grantUriPermissions="true" />
         <!-- The ML Kit QR scanner (web companion sign-in) ships Google's datatransport
-             usage logging. Removing its backends drops those events: no analytics. -->
+             usage logging. Removing its backend drops those events before anything is stored or
+             scheduled: no analytics. Its job service stays declared, so a stray schedule cannot crash. -->
         <service
             android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
-            tools:node="remove" />
-        <service
-            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
             tools:node="remove" />
     </application>
 </manifest>
