@@ -1526,6 +1526,81 @@ class DiaryCoreTests {
     }
 
     @Test
+    fun typedTextItemsFromTheWebRoundTrip() {
+        // Shape written by sync-worker/web/app.js.
+        val json = """[{"id":"t1","kind":"text","ref":"","label":"Hello\nworld","durationMs":0,"x":64,"y":70,"width":800,"height":128,"rotation":0,"score":0}]"""
+        val item = PaperItemsStore.decodeItemsJson(json).single()
+        assertEquals(PaperItemKind.TEXT, item.kind)
+        assertEquals("Hello\nworld", item.label)
+        assertTrue(item.kind.isFixedSize)
+        assertEquals(item, PaperItemsStore.decodeItemsJson(PaperItemsStore.encodeItemsJson(listOf(item))).single())
+    }
+
+    @Test
+    fun browserTextMergesIntoLocalEditsInsteadOfReplacingThem() {
+        fun item(id: String, kind: PaperItemKind, label: String = "", x: Float = 0f, ref: String = "") =
+            PaperItem(id = id, kind = kind, ref = ref, label = label, durationMs = 0, x = x, y = 0f, width = 100f, height = 32f)
+        val local = listOf(
+            item("photo", PaperItemKind.PHOTO, x = 50f),       // added here since the last push
+            item("t-moved", PaperItemKind.TEXT, "old words", x = 300f),
+            item("t-gone", PaperItemKind.TEXT, "deleted in the browser"),
+        )
+        val remote = listOf(
+            item("t-moved", PaperItemKind.TEXT, "new words", x = 10f, ref = "lora|24|ff984631"),
+            item("t-new", PaperItemKind.TEXT, "typed in the browser"),
+        )
+        val merged = WebTextMerge.merge(local, remote)
+        assertEquals(listOf("photo", "t-moved", "t-new"), merged.map { it.id })
+        val moved = merged[1]
+        assertEquals("new words", moved.label)
+        assertEquals("lora|24|ff984631", moved.ref)
+        assertEquals(300f, moved.x, 0f)
+
+        fun meta(base: Long?) = LocalDayMeta(updatedAt = 5, dirty = true, deleted = false, baseUpdatedAt = base, baseAppUpdatedAt = base)
+        fun remoteDay(app: Long?, deleted: Boolean = false) =
+            RemoteDay("2026-12-14", 20, 1, deleted, null, null, "[]", null, appUpdatedAt = app)
+        assertTrue(WebTextMerge.applies(meta(10), remoteDay(10)))
+        assertTrue(WebTextMerge.applies(meta(null), remoteDay(null))) // only a browser wrote the day
+        assertFalse(WebTextMerge.applies(meta(10), remoteDay(12)))     // another device wrote it
+        assertFalse(WebTextMerge.applies(meta(10), remoteDay(10, deleted = true)))
+        // A Worker without the web companion sends no appUpdatedAt: every day reads as an app write.
+        assertFalse(WebTextMerge.applies(meta(null), RemoteDay("2026-12-14", 20, 1, false, null, null, "[]", null)))
+        // Based on an earlier browser write (version 15 over app write 10): a newer browser write still merges.
+        assertTrue(WebTextMerge.applies(meta(15).copy(baseAppUpdatedAt = 10), remoteDay(10)))
+    }
+
+    @Test
+    fun textStyleReadsTheWebFormatAndFallsBack() {
+        assertEquals(TextStyle("lora", 32f, 0xff984631.toInt()), TextStyle.parse("lora|32|ff984631"))
+        assertEquals(64f, TextStyle.parse("lora|32|ff984631").lineDp, 0f)
+        assertEquals(32f, TextStyle.parse("mali|24|").lineDp, 0f)
+        assertEquals(TextStyle(), TextStyle.parse(""))
+        assertEquals(TextStyle(), TextStyle.parse("comic_sans|500|zz"))
+    }
+
+    @Test
+    fun mouseLassoClosesOnFirstCornerOrDoubleClick() {
+        val corners = listOf(0f to 0f, 100f to 0f, 100f to 100f)
+        assertTrue(LassoGeometry.closesMousePolygon(corners, 4f, 3f, 10f, sinceLastClickMs = 5_000))
+        assertTrue(LassoGeometry.closesMousePolygon(corners, 101f, 99f, 10f, sinceLastClickMs = 200))
+        assertFalse(LassoGeometry.closesMousePolygon(corners, 101f, 99f, 10f, sinceLastClickMs = 900))
+        assertFalse(LassoGeometry.closesMousePolygon(corners, 50f, 80f, 10f, sinceLastClickMs = 200))
+        assertFalse(LassoGeometry.closesMousePolygon(corners.take(2), 1f, 1f, 10f, sinceLastClickMs = 200))
+    }
+
+    @Test
+    fun webPairingReadsOnlyDiarySignInCodes() {
+        val code = "0123456789abcdef0123456789abcdef"
+        assertEquals(code, WebPairing.codeFrom(" diary-pair:$code\n"))
+        assertEquals("012345", WebPairing.checkCode("0123456789abcdef0123456789abcdef").lowercase())
+        assertEquals("ABCDEF", WebPairing.checkCode("abcdef0123456789abcdef0123456789"))
+        assertNull(WebPairing.codeFrom(null))
+        assertNull(WebPairing.codeFrom("https://example.com/"))
+        assertNull(WebPairing.codeFrom("diary-pair:${code.uppercase()}"))
+        assertNull(WebPairing.codeFrom("diary-pair:${code}0"))
+    }
+
+    @Test
     fun syncUrlAndFilenameValidationRejectsUnsafeInputs() {
         assertEquals(
             "https://and-diary-sync.example.workers.dev",
@@ -1612,6 +1687,7 @@ class DiaryCoreTests {
                         inkSha256 = if (deleted) null else inkSha256,
                         itemsJson = if (deleted) null else itemsJson,
                         itemsSha256 = if (deleted) null else itemsSha256,
+                        appUpdatedAt = updatedAt, // as the Worker records an app's write
                     )
                     serverDays[date] = row
                     if (deleted) serverMedia.keys.removeAll { it.startsWith("media/$date/") }
@@ -1979,6 +2055,53 @@ class DiaryCoreTests {
                 assertEquals(fromA, File(dirC, "entries/$shared.items").readText())
             } finally {
                 dirC.deleteRecursively()
+            }
+
+            // Browser text: B cleanly pulls a browser write, adds a sticker, then the browser writes
+            // again before B syncs. B keeps its sticker and gets the new text; nothing is set aside.
+            val webDate = "2026-12-20"
+            File(dirA, "entries/$webDate.items").apply {
+                writeText(sticker("a-sticker"))
+                setLastModified(System.currentTimeMillis())
+            }
+            engineA.sync(creds)
+            fun browserWrites(words: String) {
+                val row = serverDays.getValue(webDate)
+                val text = PaperItem("typed", PaperItemKind.TEXT, "", words, 0L, 0f, 64f, 200f, 32f)
+                val items = PaperItemsStore.decodeItemsJson(row.itemsJson ?: "[]").filter { it.kind != PaperItemKind.TEXT } + text
+                serverDays[webDate] = row.copy(
+                    updatedAt = row.updatedAt + 1_000L,
+                    syncedAt = ++serverSeq,
+                    itemsJson = PaperItemsStore.encodeItemsJson(items),
+                )
+            }
+            browserWrites("first")
+            engineB.sync(creds)
+            val webFile = File(dirB, "entries/$webDate.items")
+            assertTrue(webFile.readText().contains("first"))
+            webFile.writeText(
+                PaperItemsStore.encodeItemsJson(
+                    PaperItemsStore.decodeItemsJson(webFile.readText()) + PaperItemsStore.decodeItemsJson(sticker("b-sticker")),
+                ),
+            )
+            webFile.setLastModified(System.currentTimeMillis() + 60_000L)
+            browserWrites("second")
+            engineB.sync(creds)
+            val merged = PaperItemsStore.decodeItemsJson(webFile.readText())
+            assertEquals(listOf("a-sticker", "typed", "b-sticker"), merged.map { it.id })
+            assertEquals("second", merged.single { it.kind == PaperItemKind.TEXT }.label)
+            assertFalse(File(dirB, "sync_conflicts/$webDate").exists())
+            assertEquals(webFile.readText(), serverDays[webDate]?.itemsJson) // pushed in the same sync
+
+            // Sync state saved before the web companion reads its base as an app write.
+            val legacyDir = Files.createTempDirectory("diary-sync-legacy").toFile()
+            try {
+                File(legacyDir, "sync_meta.json").writeText(
+                    """{"version":2,"cursor":5,"days":{"2026-12-01":{"updatedAt":3,"dirty":true,"deleted":false,"base":10}}}""",
+                )
+                assertEquals(10L, SyncMetaStore.forDir(legacyDir).read().days["2026-12-01"]?.baseAppUpdatedAt)
+            } finally {
+                legacyDir.deleteRecursively()
             }
         } finally {
             DayState.resetForTests()

@@ -69,6 +69,8 @@ dependencies {
     implementation("androidx.ink:ink-rendering:$ink")
     implementation("androidx.ink:ink-storage:$ink")
     implementation("androidx.ink:ink-strokes:$ink")
+    // Web companion sign-in: Google's QR scanner UI, no camera permission in this app.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
 }

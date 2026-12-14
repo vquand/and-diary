@@ -25,6 +25,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.concurrent.withLock
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -38,16 +39,47 @@ internal enum class PaperItemKind(val wire: String) {
     CONTOUR("contour"),
     WASHI_TAPE("washi_tape"),
     SONG("song"),
+
+    /** Typed text from the web companion: `label` holds the text, laid out at `width`. */
+    TEXT("text"),
     ;
 
     /** Its `ref` names a file in `files/media/<date>/`: pruned, synced, and deleted with the item. */
     val isMediaBacked: Boolean get() = this == PHOTO || this == VIDEO || this == AUDIO || this == CONTOUR || this == SONG
 
     /** Draws fixed-size contents, so it is moved and rotated but never resized or pinch-scaled. */
-    val isFixedSize: Boolean get() = this == AUDIO || this == SONG
+    val isFixedSize: Boolean get() = this == AUDIO || this == SONG || this == TEXT
+
+    /** Drawn from its fields alone, with no bitmap to load. */
+    val hasNoBitmap: Boolean get() = this == AUDIO || this == HANZI || this == SONG || this == TEXT
 
     companion object {
         fun fromWire(value: String): PaperItemKind? = entries.firstOrNull { it.wire == value }
+    }
+}
+
+/**
+ * A `text` item's style, kept in its otherwise unused `ref` as `font|sizeDp|AARRGGBB`
+ * (sync-worker/web/app.js writes it). An empty or unknown part falls back to the default.
+ */
+internal data class TextStyle(val font: String = "", val sizeDp: Float = DEFAULT_SIZE_DP, val color: Int? = null) {
+    /** Lines snap to the page's 32dp rules: one rule per line, two for large type. */
+    val lineDp: Float get() = 32f * max(1f, ceil(sizeDp * 1.3f / 32f))
+
+    companion object {
+        const val DEFAULT_SIZE_DP = 20f
+
+        /** Bundled in assets/fonts/<id>.ttf (SIL OFL); "" is the system font. */
+        val FONTS = listOf("patrick_hand", "dancing_script", "lora", "mali")
+
+        fun parse(ref: String): TextStyle {
+            val parts = ref.split('|')
+            return TextStyle(
+                font = parts.getOrNull(0)?.takeIf { it in FONTS }.orEmpty(),
+                sizeDp = parts.getOrNull(1)?.toFloatOrNull()?.takeIf { it in 8f..96f } ?: DEFAULT_SIZE_DP,
+                color = parts.getOrNull(2)?.takeIf { it.length == 8 }?.toLongOrNull(16)?.toInt(),
+            )
+        }
     }
 }
 
@@ -221,6 +253,8 @@ internal data class StickerCatalog(
 }
 
 internal class PaperItemsStore(private val context: Context, val date: LocalDate) {
+    val assets: android.content.res.AssetManager get() = context.assets
+
     val state = DayState.of(date)
     private val itemsFile = AtomicFile(File(context.filesDir, "entries/$date.items"))
     private val mediaDir = File(context.filesDir, "media/$date")
@@ -465,6 +499,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
                 PaperItemKind.CONTOUR -> "Contour"
                 PaperItemKind.WASHI_TAPE -> "Washi Tape"
                 PaperItemKind.SONG -> "Song"
+                PaperItemKind.TEXT -> "Text"
             }
 
             var durationMs = 0L
@@ -521,7 +556,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
                     targetHeight = 58f * density
                 }
 
-                PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE, PaperItemKind.SONG -> {
+                PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE, PaperItemKind.SONG, PaperItemKind.TEXT -> {
                     targetWidth = 76f * density
                     targetHeight = 76f * density
                 }
@@ -556,14 +591,14 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
     }
 
     fun cachedBitmap(item: PaperItem): Bitmap? {
-        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI || item.kind == PaperItemKind.SONG) return null
+        if (item.kind.hasNoBitmap) return null
         if (item.kind == PaperItemKind.STICKER) return cachedStickerBitmap(item.ref)
         if (item.kind == PaperItemKind.WASHI_TAPE) return cachedWashiBitmap(item.ref)
         return mediaBitmaps.get(mediaBitmapKey(item))
     }
 
     fun hasBitmapEntry(item: PaperItem): Boolean {
-        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI || item.kind == PaperItemKind.SONG) return true
+        if (item.kind.hasNoBitmap) return true
         if (item.kind == PaperItemKind.STICKER) {
             return stickerBitmaps.get(item.ref) != null || synchronized(failedStickers) { item.ref in failedStickers }
         }
@@ -575,7 +610,7 @@ internal class PaperItemsStore(private val context: Context, val date: LocalDate
     }
 
     fun loadBitmap(item: PaperItem): Bitmap? {
-        if (item.kind == PaperItemKind.AUDIO || item.kind == PaperItemKind.HANZI || item.kind == PaperItemKind.SONG) return null
+        if (item.kind.hasNoBitmap) return null
         if (item.kind == PaperItemKind.STICKER) return loadStickerBitmap(item.ref)
         if (item.kind == PaperItemKind.WASHI_TAPE) return loadWashiBitmap(item.ref)
         val key = mediaBitmapKey(item)

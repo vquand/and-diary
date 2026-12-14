@@ -48,6 +48,12 @@ internal data class RemoteDay(
     val inkSha256: String?,
     val itemsJson: String?,
     val itemsSha256: String?,
+    /**
+     * updatedAt of the last write by an app. A web companion write keeps it and changes only `text`
+     * items. Null: only a browser has written the day. A Worker without the web companion takes no
+     * browser writes, so its days default to [updatedAt].
+     */
+    val appUpdatedAt: Long? = updatedAt,
 )
 
 internal data class RemotePin(
@@ -139,6 +145,41 @@ internal interface SyncTransport {
         updatedAt: Long,
         payload: String,
     ): PutResult<RemoteSettings>
+}
+
+/** Merging text typed in the web companion into a page this device changed meanwhile. */
+internal object WebTextMerge {
+    /**
+     * The server copy is the app write this device is based on plus browser changes, which the Worker
+     * limits to `text` items. Both null: no app has written the day yet.
+     */
+    fun applies(local: LocalDayMeta, remote: RemoteDay): Boolean =
+        !remote.deleted && remote.appUpdatedAt == local.baseAppUpdatedAt
+
+    /**
+     * Local items win, except text: its words, style and size come from the browser, its place and
+     * turn from here. Text missing from [remote] was deleted in the browser. Text deleted here
+     * while the browser edited the day comes back.
+     */
+    fun merge(local: List<PaperItem>, remote: List<PaperItem>): List<PaperItem> {
+        val remoteText = remote.filter { it.kind == PaperItemKind.TEXT }.associateBy { it.id }
+        val kept = local.mapNotNull { item ->
+            if (item.kind != PaperItemKind.TEXT) item
+            else remoteText[item.id]?.copy(x = item.x, y = item.y, rotation = item.rotation)
+        }
+        val localIds = local.mapTo(HashSet()) { it.id }
+        return kept + remoteText.values.filter { it.id !in localIds }
+    }
+}
+
+/** The web companion's sign-in QR code: `diary-pair:` and 32 hex digits (sync-worker/src/web.ts). */
+internal object WebPairing {
+    private val QR = Regex("diary-pair:([0-9a-f]{32})")
+
+    fun codeFrom(raw: String?): String? = raw?.trim()?.let { QR.matchEntire(it)?.groupValues?.get(1) }
+
+    /** The same short code the browser prints under its QR code. */
+    fun checkCode(code: String): String = code.take(6).uppercase()
 }
 
 internal object SyncUrlValidator {
@@ -309,6 +350,16 @@ internal object HttpSyncTransport : SyncTransport {
         return conflictOrApplied(status, parseSettings(json.row("settings")))
     }
 
+    /** Lets the browser that shows [code] read the diary (read-only session cookie). */
+    fun approveWebPairing(credentials: SyncCredentials, code: String, density: Float) {
+        val body = JSONObject().put("code", code).put("density", density.toDouble())
+        requestJson(credentials, "POST", "/v1/web/approve", body.toString())
+    }
+
+    fun signOutWebSessions(credentials: SyncCredentials) {
+        requestJson(credentials, "DELETE", "/v1/web/sessions", null)
+    }
+
     private fun JSONObject.row(name: String): JSONObject =
         optJSONObject(name) ?: throw SyncHttpException("Server reply has no $name row")
 
@@ -464,6 +515,11 @@ internal object HttpSyncTransport : SyncTransport {
         inkSha256 = obj.optString("inkSha256", "").takeIf { it.isNotEmpty() && !obj.isNull("inkSha256") },
         itemsJson = obj.optString("itemsJson", "").takeIf { it.isNotEmpty() && !obj.isNull("itemsJson") },
         itemsSha256 = obj.optString("itemsSha256", "").takeIf { it.isNotEmpty() && !obj.isNull("itemsSha256") },
+        appUpdatedAt = when {
+            !obj.has("appUpdatedAt") -> obj.getLong("updatedAt")
+            obj.isNull("appUpdatedAt") -> null
+            else -> obj.getLong("appUpdatedAt")
+        },
     )
 
     private fun parsePin(obj: JSONObject): RemotePin = RemotePin(
@@ -500,6 +556,11 @@ internal data class LocalDayMeta(
     val fingerprint: String? = null,
     /** The server updatedAt this device last applied or pushed; a push based on anything else is a conflict. */
     val baseUpdatedAt: Long? = null,
+    /**
+     * That server version's [RemoteDay.appUpdatedAt]. A newer server copy with the same value differs
+     * only by browser text, so [WebTextMerge] can fold it in.
+     */
+    val baseAppUpdatedAt: Long? = null,
 )
 
 internal data class LocalPinMeta(
@@ -593,7 +654,16 @@ internal class SyncMetaStore private constructor(filesDir: File) {
                         itemsSha256 = o.optString("itemsSha256", "").takeIf { it.isNotEmpty() },
                         fingerprint = o.optString("fingerprint", "").takeIf { it.isNotEmpty() },
                         baseUpdatedAt = if (o.has("base") && !o.isNull("base")) o.getLong("base") else null,
-                    )
+                    ).let { meta ->
+                        // Saved before the web companion: every base so far was an app's own write.
+                        meta.copy(
+                            baseAppUpdatedAt = when {
+                                !o.has("baseApp") -> meta.baseUpdatedAt
+                                o.isNull("baseApp") -> null
+                                else -> o.getLong("baseApp")
+                            },
+                        )
+                    }
                 }
             }
             root.optJSONObject("pins")?.let { pinsObj ->
@@ -640,7 +710,8 @@ internal class SyncMetaStore private constructor(filesDir: File) {
                     .put("inkSha256", d.inkSha256 ?: JSONObject.NULL)
                     .put("itemsSha256", d.itemsSha256 ?: JSONObject.NULL)
                     .put("fingerprint", d.fingerprint ?: JSONObject.NULL)
-                    .put("base", d.baseUpdatedAt ?: JSONObject.NULL),
+                    .put("base", d.baseUpdatedAt ?: JSONObject.NULL)
+                    .put("baseApp", d.baseAppUpdatedAt ?: JSONObject.NULL),
             )
         }
         root.put("days", daysObj)
@@ -775,6 +846,7 @@ internal class CloudflareSyncEngine(
                 inkSha256 = if (deleted) null else prev?.inkSha256,
                 itemsSha256 = if (deleted) null else prev?.itemsSha256,
                 baseUpdatedAt = prev?.baseUpdatedAt,
+                baseAppUpdatedAt = prev?.baseAppUpdatedAt,
             )
         }
     }
@@ -884,6 +956,7 @@ internal class CloudflareSyncEngine(
                             dirty = true,
                             deleted = true,
                             baseUpdatedAt = prev.baseUpdatedAt,
+                            baseAppUpdatedAt = prev.baseAppUpdatedAt,
                         )
                     }
                 } else if (prev.deleted || prev.inkSha256 != inkHash || prev.itemsSha256 != itemsHash) {
@@ -895,6 +968,7 @@ internal class CloudflareSyncEngine(
                         itemsSha256 = itemsHash,
                         fingerprint = fingerprint,
                         baseUpdatedAt = prev.baseUpdatedAt,
+                        baseAppUpdatedAt = prev.baseAppUpdatedAt,
                     )
                 } else if (prev.fingerprint != fingerprint) {
                     snap.days[dateStr] = prev.copy(fingerprint = fingerprint)
@@ -987,11 +1061,18 @@ internal class CloudflareSyncEngine(
             val local = metaStore.peek { it.days[remoteDay.date] }
             // This exact server version is already here (applied earlier, or our own push coming back).
             if (local != null && remoteDay.updatedAt == local.baseUpdatedAt) continue
+            // Our last pushed version plus browser text: keep the local edits and fold the text in.
+            if (local != null && local.dirty && WebTextMerge.applies(local, remoteDay)) {
+                var merged = false
+                attempt { merged = mergeBrowserText(date, remoteDay, isActiveOpenDate) }
+                if (merged) pulledDays++ else holdCursorBefore = minOf(holdCursorBefore, remoteDay.syncedAt)
+                continue
+            }
             // Unknown base (state from an older build): decide once by timestamp, so edits made before
             // the upgrade and not yet pushed are not lost. The push then carries the learned base.
             if (local != null && local.baseUpdatedAt == null && local.dirty && local.updatedAt >= remoteDay.updatedAt) {
                 metaStore.update(durable = false) { snap ->
-                    snap.days[remoteDay.date]?.let { snap.days[remoteDay.date] = it.copy(baseUpdatedAt = remoteDay.updatedAt) }
+                    snap.days[remoteDay.date]?.let { snap.days[remoteDay.date] = it.copy(baseUpdatedAt = remoteDay.updatedAt, baseAppUpdatedAt = remoteDay.appUpdatedAt) }
                 }
                 continue
             }
@@ -1134,6 +1215,7 @@ internal class CloudflareSyncEngine(
                         dirty = false,
                         deleted = true,
                         baseUpdatedAt = remote.updatedAt,
+                        baseAppUpdatedAt = remote.appUpdatedAt,
                     )
                     snap.media.keys.removeAll { it.startsWith("$dateStr/") }
                 }
@@ -1243,6 +1325,7 @@ internal class CloudflareSyncEngine(
                     itemsSha256 = appliedItemsHash,
                     fingerprint = fingerprint,
                     baseUpdatedAt = remote.updatedAt,
+                    baseAppUpdatedAt = remote.appUpdatedAt,
                 )
                 snap.media.keys.removeAll { it.startsWith("$dateStr/") && it.removePrefix("$dateStr/") !in referencedRefs }
             }
@@ -1338,6 +1421,7 @@ internal class CloudflareSyncEngine(
                             dirty = false,
                             deleted = true,
                             baseUpdatedAt = res.row.updatedAt,
+                            baseAppUpdatedAt = res.row.appUpdatedAt,
                         )
                         snap.media.keys.removeAll { it.startsWith("$dateStr/") }
                     }
@@ -1425,6 +1509,7 @@ internal class CloudflareSyncEngine(
                         itemsSha256 = itemsSha,
                         fingerprint = fingerprint,
                         baseUpdatedAt = res.row.updatedAt,
+                        baseAppUpdatedAt = res.row.appUpdatedAt,
                     )
                     orphans.forEach { snap.media.remove(it) }
                 }
@@ -1440,8 +1525,75 @@ internal class CloudflareSyncEngine(
         date: LocalDate,
         server: RemoteDay,
         isActiveOpenDate: (LocalDate) -> Boolean,
-    ): PushOutcome =
-        if (applyRemoteDay(credentials, date, server, isActiveOpenDate)) PushOutcome.PULLED else PushOutcome.HELD
+    ): PushOutcome {
+        val local = metaStore.peek { it.days[date.toString()] }
+        // The merged page stays dirty and goes up with the next sync; PULLED tells the shell it changed.
+        if (local != null && WebTextMerge.applies(local, server)) {
+            return if (mergeBrowserText(date, server, isActiveOpenDate)) PushOutcome.PULLED else PushOutcome.HELD
+        }
+        return if (applyRemoteDay(credentials, date, server, isActiveOpenDate)) PushOutcome.PULLED else PushOutcome.HELD
+    }
+
+    /**
+     * Folds the browser's text items from [remote] into the local page and keeps every local edit.
+     * The page stays dirty, now based on [remote], so the next push carries both. A day deleted
+     * here stays deleted. False when the open sheet is busy; the caller retries later.
+     */
+    private fun mergeBrowserText(
+        date: LocalDate,
+        remote: RemoteDay,
+        isActiveOpenDate: (LocalDate) -> Boolean,
+    ): Boolean {
+        val dateStr = date.toString()
+        val local = metaStore.peek { it.days[dateStr] } ?: return false
+        if (!local.deleted) {
+            val openAtStart = isActiveOpenDate(date)
+            if (openAtStart && !openDay.mayPull(date)) return false
+            val remoteItems = remote.itemsJson?.let { PaperItemsStore.decodeItemsJson(it) } ?: emptyList()
+            val inkFile = File(entriesDir, "$dateStr.ink")
+            val itemsFile = File(entriesDir, "$dateStr.items")
+            if (openAtStart && !openDay.claim(date)) return false
+            try {
+                val state = DayState.of(date)
+                val (itemsSha, fingerprint) = state.lock.withLock {
+                    if (!openAtStart && isActiveOpenDate(date)) return false
+                    val localItems = if (itemsFile.isFile) {
+                        PaperItemsStore.decodeItemsJson(itemsFile.readText(Charsets.UTF_8))
+                    } else {
+                        emptyList()
+                    }
+                    val merged = WebTextMerge.merge(localItems, remoteItems)
+                    val sha = if (merged.isEmpty()) {
+                        itemsFile.delete()
+                        null
+                    } else {
+                        val bytes = PaperItemsStore.encodeItemsJson(merged).toByteArray(Charsets.UTF_8)
+                        SyncMetaStore.writeBytesAtomically(itemsFile, bytes)
+                        sha256Hex(bytes)
+                    }
+                    state.diskRev.incrementAndGet()
+                    sha to fingerprintOf(inkFile, itemsFile)
+                }
+                metaStore.update(durable = false) { snap ->
+                    snap.days[dateStr] = local.copy(
+                        dirty = true,
+                        itemsSha256 = itemsSha,
+                        fingerprint = fingerprint,
+                        baseUpdatedAt = remote.updatedAt,
+                        baseAppUpdatedAt = remote.appUpdatedAt,
+                    )
+                }
+                onDayApplied(date)
+            } finally {
+                if (openAtStart) openDay.release(date)
+            }
+        } else {
+            metaStore.update(durable = false) { snap ->
+                snap.days[dateStr] = local.copy(baseUpdatedAt = remote.updatedAt, baseAppUpdatedAt = remote.appUpdatedAt)
+            }
+        }
+        return true
+    }
 
     private fun applyRemotePin(date: LocalDate, remote: RemotePin) {
         val dateStr = date.toString()
@@ -1765,6 +1917,25 @@ internal object CloudflareSyncManager {
                 SyncConfigStore.recordError(appContext, msg)
                 onDone(Result.failure(error))
             }
+        }
+    }
+
+    /** Runs a web companion call off the main thread; [onDone] runs on the executor thread. */
+    fun webAsync(
+        context: Context,
+        call: (SyncCredentials) -> Unit,
+        onDone: (Result<Unit>) -> Unit,
+    ) {
+        val appContext = context.applicationContext
+        executor.execute {
+            val creds = SyncConfigStore.loadCredentials(appContext)
+            onDone(
+                if (creds == null) {
+                    Result.failure(IllegalStateException(appContext.getString(R.string.sync_status_not_configured)))
+                } else {
+                    runCatching { call(creds) }
+                },
+            )
         }
     }
 

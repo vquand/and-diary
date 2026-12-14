@@ -1175,7 +1175,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             PaperItemKind.PHOTO -> "image/*"
             PaperItemKind.VIDEO -> "video/*"
             PaperItemKind.AUDIO -> "audio/*"
-            PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE, PaperItemKind.SONG -> return
+            PaperItemKind.STICKER, PaperItemKind.HANZI, PaperItemKind.CONTOUR, PaperItemKind.WASHI_TAPE, PaperItemKind.SONG, PaperItemKind.TEXT -> return
         }
         activity.launchMediaPicker(mime) { uri ->
             if (uri != null) importMediaAsync(uri, kind)
@@ -1490,6 +1490,45 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         private val palmPointers = HashSet<Int>()
         var fingerInk = false
         var activeTool = DiaryTool.PEN
+            set(value) {
+                field = value
+                if (value != DiaryTool.SELECT) cancelMousePolygon()
+            }
+
+        /** Corners of a lasso a mouse is clicking out, in paper coordinates; null when none. */
+        private var mousePolygon: MutableList<Pair<Float, Float>>? = null
+        private var mouseHover: Pair<Float, Float>? = null
+        private var lastMouseClickMs = 0L
+
+        private fun cancelMousePolygon() {
+            if (mousePolygon == null) return
+            mousePolygon = null
+            mouseHover = null
+            invalidate()
+        }
+
+        /** True when the click was taken by the mouse lasso. */
+        private fun handleMouseSelectDown(pointer: Int, paperX: Float, paperY: Float, wasFlinging: Boolean): Boolean {
+            val now = android.os.SystemClock.uptimeMillis()
+            val since = now - lastMouseClickMs
+            lastMouseClickMs = now
+            val polygon = mousePolygon
+            if (polygon == null) {
+                // Handles and items keep working with a mouse: drag to move, corner to resize.
+                if (!wasFlinging && handleSelectDown(pointer, paperX, paperY)) return true
+                if (hasSelection) clearSelection()
+                mousePolygon = mutableListOf(paperX to paperY)
+                mouseHover = paperX to paperY
+            } else if (LassoGeometry.closesMousePolygon(polygon, paperX, paperY, 10f * density / pageScale, since)) {
+                mousePolygon = null
+                mouseHover = null
+                finishLassoSelection(polygon)
+            } else {
+                polygon.add(paperX to paperY)
+            }
+            invalidate()
+            return true
+        }
         private val ink = InProgressStrokesView(context).apply {
             textureBitmapStore = brushes.textureStore
         }
@@ -1692,6 +1731,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             readable = false
             pendingHistoryAction = null
             cancelGesture()
+            // Not in cancelGesture: every mouse click starts with it, and the polygon spans clicks.
+            cancelMousePolygon()
             loadingBitmaps.clear()
             preloadWaiters.clear()
             pendingPreloadedContours.clear()
@@ -2523,6 +2564,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             lassoing?.let { active ->
                 itemRenderer.drawLassoPath(canvas, active.points)
             }
+            mousePolygon?.let { corners ->
+                itemRenderer.drawLassoPath(canvas, mouseHover?.let { corners + it } ?: corners)
+            }
             erasing?.let { active ->
                 val radius = brushes.eraserRadiusPx
                 canvas.drawCircle(active.lastX, active.lastY, radius, eraserFill)
@@ -2568,6 +2612,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             if (pageRotation == 0f) visiblePaperRect().left else Float.NEGATIVE_INFINITY
 
         fun resetView() {
+            cancelMousePolygon()
             resetPageView()
             invalidate()
         }
@@ -2665,7 +2710,22 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         override fun dispatchHoverEvent(event: MotionEvent): Boolean {
             palmGuard.track(event)
+            if (mousePolygon != null && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) {
+                mouseHover = toPaper(event.x, event.y)
+                invalidate()
+            }
             return super.dispatchHoverEvent(event)
+        }
+
+        override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+            // Right-click drops a mouse lasso in progress (and is not turned into Back).
+            if (mousePolygon != null && event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                event.actionButton == MotionEvent.BUTTON_SECONDARY
+            ) {
+                cancelMousePolygon()
+                return true
+            }
+            return super.dispatchGenericMotionEvent(event)
         }
 
         @SuppressLint("ClickableViewAccessibility") // Ink uses pointer positions and has no click action.
@@ -2729,6 +2789,14 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                         }
                     }
 
+                    if (activeTool == DiaryTool.SELECT && first && !stylusEraser && tool == MotionEvent.TOOL_TYPE_MOUSE) {
+                        val buttons = event.buttonState
+                        val otherButton = buttons and (MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY) != 0
+                        // A right or middle click adds no corner. Taking its down keeps a lasso in progress, so
+                        // the ACTION_BUTTON_PRESS that follows reaches dispatchGenericMotionEvent and drops it.
+                        if (otherButton && buttons and MotionEvent.BUTTON_PRIMARY == 0) return mousePolygon != null
+                        return handleMouseSelectDown(pointer, paperX, paperY, wasFlinging)
+                    }
                     if (activeTool == DiaryTool.SELECT && first && !stylusEraser) {
                         if (!wasFlinging && handleSelectDown(pointer, paperX, paperY)) return true
                         if (stylus || fingerInk) {

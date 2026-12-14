@@ -9,6 +9,11 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.util.LruCache
 
 internal class PaperItemRenderer(
     private val density: Float,
@@ -71,6 +76,7 @@ internal class PaperItemRenderer(
         color = paperPalette.muted
         textSize = 11f * density
     }
+    private val textLayouts = LruCache<String, Pair<StaticLayout, Float>>(64)
     private val rect = RectF()
     private val boxRect = RectF()
     private val pillRect = RectF()
@@ -233,6 +239,8 @@ internal class PaperItemRenderer(
                 }
             }
 
+            PaperItemKind.TEXT -> drawTextItem(canvas, item, itemsStore)
+
             PaperItemKind.WASHI_TAPE -> {
                 val bmp = itemsStore.cachedBitmap(item)
                 val edgeStyle = item.washiEdgeStyle
@@ -261,6 +269,36 @@ internal class PaperItemRenderer(
         if (rotated) {
             canvas.restoreToCount(saveCount)
         }
+    }
+
+    /**
+     * Same metrics as the web companion's editor (sync-worker/web/app.js): [TextStyle.sizeDp] type on
+     * [TextStyle.lineDp] lines, each line centred in its band, so typed text sits on the page's rules.
+     */
+    private fun drawTextItem(canvas: Canvas, item: PaperItem, itemsStore: PaperItemsStore) {
+        val width = item.width.toInt().coerceAtLeast(1)
+        val key = "$width|${item.ref}|${item.label}"
+        val entry = textLayouts.get(key) ?: run {
+            val style = TextStyle.parse(item.ref)
+            // Each layout keeps its own paint: StaticLayout reads it again on every draw.
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = style.color ?: paperPalette.text
+                textSize = style.sizeDp * density
+                typeface = TextFonts.typeface(itemsStore.assets, style.font)
+            }
+            val line = style.lineDp * density
+            val natural = paint.fontMetrics.let { it.descent - it.ascent }
+            val layout = StaticLayout.Builder.obtain(item.label, 0, item.label.length, paint, width)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setIncludePad(false)
+                .setLineSpacing(line - natural, 1f)
+                .build()
+            (layout to (line - natural) / 2f).also { textLayouts.put(key, it) }
+        }
+        val restore = canvas.save()
+        canvas.translate(item.x, item.y + entry.second)
+        entry.first.draw(canvas)
+        canvas.restoreToCount(restore)
     }
 
     fun drawWashiPreview(
@@ -720,4 +758,18 @@ internal class PaperItemRenderer(
         }
         return text.substring(0, end) + "…"
     }
+}
+
+/** Bundled text fonts, loaded once per process. */
+internal object TextFonts {
+    private val loaded = java.util.concurrent.ConcurrentHashMap<String, Typeface>()
+
+    fun typeface(assets: android.content.res.AssetManager, font: String): Typeface =
+        if (font.isEmpty()) {
+            Typeface.DEFAULT
+        } else {
+            loaded.getOrPut(font) {
+                runCatching { Typeface.createFromAsset(assets, "fonts/$font.ttf") }.getOrDefault(Typeface.DEFAULT)
+            }
+        }
 }
