@@ -8,10 +8,9 @@ import { createHash } from "node:crypto";
 import { handleSyncRequest, type BlobStore, type SqlDb } from "../src/sync.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATION_SQL = fs.readFileSync(
-  path.join(__dirname, "../migrations/0001_init.sql"),
-  "utf8",
-);
+const MIGRATION_SQL = ["0001_init.sql", "0002_web.sql"]
+  .map((name) => fs.readFileSync(path.join(__dirname, "../migrations", name), "utf8"))
+  .join("\n");
 
 const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
@@ -409,4 +408,51 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     assert.deepEqual([row().updated_at, row().items_json], [250, '["race"]']);
   });
 
+  it("pairs a browser through the app and gives it read-only access", async () => {
+    const { call, token, rewindClock } = createSqliteTestHarness();
+    const post = (p: string, body: unknown, headers: Record<string, string> = {}) =>
+      call(new Request(`https://sync.example${p}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      }));
+
+    const start = await (await post("/web/pair", {})).json() as { code: string; pollSecret: string };
+    assert.match(start.code, /^[0-9a-f]{32}$/);
+
+    const pending = await post("/web/pair/poll", start);
+    assert.equal(pending.status, 202);
+    assert.equal((await post("/web/pair/poll", { ...start, pollSecret: "0".repeat(64) })).status, 410);
+
+    // Approval needs the sync token; a cookie or nothing is refused.
+    assert.equal((await post("/v1/web/approve", { code: start.code })).status, 401);
+    const approve = await post("/v1/web/approve", { code: start.code, density: 2 }, authHeaders(token));
+    assert.equal(approve.status, 200);
+
+    const done = await post("/web/pair/poll", start);
+    assert.equal(done.status, 200);
+    assert.equal(((await done.json()) as { density: number }).density, 2);
+    const cookie = done.headers.get("Set-Cookie")!.split(";")[0];
+    // The approval is spent: a second poll gets nothing.
+    assert.equal((await post("/web/pair/poll", start)).status, 410);
+
+    const read = (p: string, init: RequestInit = {}) =>
+      call(new Request(`https://sync.example${p}`, { ...init, headers: { Cookie: cookie } }));
+    assert.equal((await read("/v1/changes?since=0")).status, 200);
+    assert.equal((await read("/v1/settings", { method: "PUT", body: "{}" })).status, 401);
+    assert.equal((await read("/v1/web/sessions", { method: "DELETE" })).status, 401);
+
+    // The app can sign every browser out.
+    const revoke = await call(new Request("https://sync.example/v1/web/sessions", {
+      method: "DELETE",
+      headers: authHeaders(token),
+    }));
+    assert.equal(revoke.status, 200);
+    assert.equal((await read("/v1/changes?since=0")).status, 401);
+
+    // A code approved after it expired is refused.
+    const late = await (await post("/web/pair", {})).json() as { code: string };
+    rewindClock(1_700_000_000_000 + 10 * 60 * 1000);
+    assert.equal((await post("/v1/web/approve", { code: late.code }, authHeaders(token))).status, 404);
+  });
 });

@@ -1,0 +1,35 @@
+:root {
+  --paper: #f8f3e8; --wash: #eee5d5; --rule: #e0d7c6; --text: #302e29; --muted: #736c60; --accent: #984631;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --wash: #2a2622; --rule: #3d3731; --text: #ebe4d8; --muted: #a59c8e; --accent: #d97757; --bg: #1b1917; }
+  body { background: var(--bg); }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.4 system-ui, sans-serif; color: var(--text); background: var(--paper); }
+header { position: sticky; top: 0; z-index: 2; display: flex; gap: 12px; align-items: center; padding: 10px 16px; background: var(--wash); border-bottom: 1px solid var(--rule); }
+header a { color: var(--accent); font-weight: 700; text-decoration: none; }
+#title { flex: 1; color: var(--muted); }
+button { font: inherit; color: var(--accent); background: none; border: 1px solid var(--accent); border-radius: 8px; padding: 4px 12px; cursor: pointer; }
+main { padding: 16px; max-width: 1400px; margin: 0 auto; }
+.muted { color: var(--muted); }
+.pair { max-width: 360px; margin: 32px auto; text-align: center; }
+.pair svg { width: 280px; height: 280px; border-radius: 8px; }
+.check { font: 700 28px/1 ui-monospace, monospace; letter-spacing: 4px; color: var(--accent); }
+.months { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; }
+.month h2 { font-size: 16px; margin: 0 0 6px; }
+.grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; font-size: 13px; }
+.grid .dow { color: var(--muted); font-size: 11px; }
+.grid .day { position: relative; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.grid a.day { color: var(--text); font-weight: 700; background: var(--wash); text-decoration: none; }
+.grid a.day:hover, .grid a.day:focus-visible { outline: 2px solid var(--accent); }
+.grid .day img { position: absolute; right: -2px; top: -2px; width: 18px; height: 18px; }
+.sheet-wrap { overflow-x: auto; }
+.sheet { position: relative; background: #f8f3e8; margin: 0 auto; transform-origin: 0 0; box-shadow: 0 1px 4px rgb(0 0 0 / .15); }
+.sheet canvas { position: absolute; inset: 0; pointer-events: none; }
+.item { position: absolute; display: flex; flex-direction: column; justify-content: center; overflow: hidden; color: #302e29; }
+.item img, .item video { width: 100%; height: 100%; object-fit: fill; }
+.card { background: #eee5d5; border: 1px solid #e0d7c6; border-radius: 8px; padding: 6px 10px; font-size: 14px; }
+.card small { color: #736c60; }
+.card audio { width: 100%; margin-top: 4px; }

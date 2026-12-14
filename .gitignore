@@ -46,3 +46,4 @@ sync-worker/wrangler.json
 sync-worker/wrangler.toml
 sync-worker/cloudflare.config.ts
 sync-worker/worker-configuration.d.ts
+sync-worker/web/art/

@@ -1526,6 +1526,18 @@ class DiaryCoreTests {
     }
 
     @Test
+    fun webPairingReadsOnlyDiarySignInCodes() {
+        val code = "0123456789abcdef0123456789abcdef"
+        assertEquals(code, WebPairing.codeFrom(" diary-pair:$code\n"))
+        assertEquals("012345", WebPairing.checkCode("0123456789abcdef0123456789abcdef").lowercase())
+        assertEquals("ABCDEF", WebPairing.checkCode("abcdef0123456789abcdef0123456789"))
+        assertNull(WebPairing.codeFrom(null))
+        assertNull(WebPairing.codeFrom("https://example.com/"))
+        assertNull(WebPairing.codeFrom("diary-pair:${code.uppercase()}"))
+        assertNull(WebPairing.codeFrom("diary-pair:${code}0"))
+    }
+
+    @Test
     fun syncUrlAndFilenameValidationRejectsUnsafeInputs() {
         assertEquals(
             "https://and-diary-sync.example.workers.dev",

@@ -1,5 +1,6 @@
 package io.github.vquand.anddiary
 
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
@@ -14,6 +15,9 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 internal object SyncSettingsDialog {
     fun show(context: Context, palette: DiaryPalette, onUpdated: () -> Unit): Dialog {
@@ -166,6 +170,108 @@ internal object SyncSettingsDialog {
         }
         root.addView(statusView)
 
+        // Web companion: the Worker serves a read-only page; the app approves each browser.
+        val webSection = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(12f))
+        }
+        val webTitle = TextView(context).apply {
+            setText(R.string.web_section_title)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(palette.text)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        val webHint = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(palette.muted)
+            setTextIsSelectable(true)
+            setPadding(0, dp(2f), 0, dp(8f))
+        }
+        val webRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val webScanBtn = TextView(context).apply {
+            setText(R.string.web_scan)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(palette.accent)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+            background = GradientDrawable().apply {
+                cornerRadius = 10f * density
+                setStroke(dp(1f), palette.accent)
+            }
+        }
+        val webSignOutBtn = TextView(context).apply {
+            setText(R.string.web_sign_out_all)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(palette.danger)
+            setPadding(dp(12f), dp(8f), dp(4f), dp(8f))
+        }
+        webRow.addView(webScanBtn)
+        webRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        webRow.addView(webSignOutBtn)
+        webSection.addView(webTitle)
+        webSection.addView(webHint)
+        webSection.addView(webRow)
+        root.addView(webSection)
+
+        fun refreshWebSection() {
+            val configured = SyncConfigStore.isConfigured(context)
+            webSection.visibility = if (configured) View.VISIBLE else View.GONE
+            webHint.text = context.getString(R.string.web_section_hint, SyncConfigStore.endpointUrl(context))
+        }
+        refreshWebSection()
+
+        fun showWebResult(result: Result<Unit>, successText: Int) {
+            statusView.post {
+                result.onSuccess {
+                    statusView.setTextColor(palette.accent)
+                    statusView.setText(successText)
+                }.onFailure { err ->
+                    statusView.setTextColor(palette.danger)
+                    statusView.text = err.message ?: context.getString(R.string.sync_failed_generic)
+                }
+            }
+        }
+
+        webSignOutBtn.setOnClickListener {
+            CloudflareSyncManager.webAsync(context, HttpSyncTransport::signOutWebSessions) {
+                showWebResult(it, R.string.web_signed_out)
+            }
+        }
+
+        webScanBtn.setOnClickListener {
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+            GmsBarcodeScanning.getClient(context, options).startScan()
+                .addOnSuccessListener { barcode ->
+                    val code = WebPairing.codeFrom(barcode.rawValue)
+                    if (code == null) {
+                        statusView.setTextColor(palette.danger)
+                        statusView.setText(R.string.web_not_a_code)
+                        return@addOnSuccessListener
+                    }
+                    // The check code guards against scanning a QR someone else's browser is showing.
+                    AlertDialog.Builder(context)
+                        .setTitle(R.string.web_confirm_title)
+                        .setMessage(context.getString(R.string.web_confirm_message, WebPairing.checkCode(code)))
+                        .setNegativeButton(R.string.web_confirm_cancel, null)
+                        .setPositiveButton(R.string.web_confirm_allow) { _, _ ->
+                            CloudflareSyncManager.webAsync(
+                                context,
+                                { creds -> HttpSyncTransport.approveWebPairing(creds, code, density) },
+                            ) { showWebResult(it, R.string.web_signed_in) }
+                        }
+                        .show()
+                }
+                .addOnFailureListener { err ->
+                    statusView.setTextColor(palette.danger)
+                    statusView.text = context.getString(R.string.web_scan_unavailable, err.message.orEmpty())
+                }
+        }
+
         val actionsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -211,6 +317,8 @@ internal object SyncSettingsDialog {
             saveSyncBtn.isEnabled = !busy
             builtInBtn.isEnabled = !busy
             disconnectBtn.isEnabled = !busy
+            webScanBtn.isEnabled = !busy
+            webSignOutBtn.isEnabled = !busy
             urlInput.isEnabled = !busy
             tokenInput.isEnabled = !busy
             saveSyncBtn.alpha = if (busy) 0.6f else 1f
@@ -223,6 +331,7 @@ internal object SyncSettingsDialog {
             urlInput.setText("")
             tokenInput.setText("")
             disconnectBtn.visibility = View.GONE
+            refreshWebSection()
             statusView.setTextColor(palette.muted)
             statusView.text = CloudflareSyncManager.statusSummary(context)
             onUpdated()
@@ -247,6 +356,7 @@ internal object SyncSettingsDialog {
                     setBusy(false)
                     result.onSuccess {
                         disconnectBtn.visibility = View.VISIBLE
+                        refreshWebSection()
                         statusView.setTextColor(palette.accent)
                         statusView.text = CloudflareSyncManager.statusSummary(context)
                         onUpdated()

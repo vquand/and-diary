@@ -57,6 +57,22 @@ npm run deploy
 
 6. Open **Settings → Cloudflare Sync** in the Diary app on your tablet/phone, enter your deployed `https://...workers.dev` URL and the `SYNC_TOKEN` you generated, and tap **Save & Sync**.
 
+## Web companion
+
+The Worker also serves a read-only web page at its own `https://...workers.dev` URL (files in `web/`). It shows the calendar with pins and each synced day: ink, stickers, washi tape, photos, video, and audio, plus song, hanzi, and contour cards.
+
+To sign in a browser:
+
+1. Open the Worker URL in the browser. It shows a QR code and a six-character check code.
+2. On the tablet, open **Settings → Cloud sync → Sign in a browser** and scan the QR code.
+3. Check that the app shows the same code as the browser, then tap **Allow**.
+
+The browser gets an `HttpOnly` session cookie for 30 days. It can read every synced day, but it cannot change anything. **Sign out all browsers** in the same dialog ends every session. Rotating `SYNC_TOKEN` does not end web sessions.
+
+The ink is redrawn in the browser with round, pressure-scaled lines. It is close to the tablet's pen but not identical: brush textures and the calligraphy tip are not reproduced. The page fits the tablet's pixels to the window using the screen density that the app sends when it approves the browser.
+
+Deploying copies `../assets/stickers` and `../assets/washi` into `web/art/` (gitignored) through the `build` command in `wrangler.jsonc`. If your `wrangler.jsonc` predates the web companion, copy the `assets` and `build` entries from `wrangler.example.jsonc`.
+
 ## Limits
 
 - The app only accepts an `https://` URL. Android blocks plain HTTP, so `wrangler dev` needs a tunnel or `wrangler dev --remote`.

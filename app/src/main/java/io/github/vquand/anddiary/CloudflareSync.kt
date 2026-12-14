@@ -141,6 +141,16 @@ internal interface SyncTransport {
     ): PutResult<RemoteSettings>
 }
 
+/** The web companion's sign-in QR code: `diary-pair:` and 32 hex digits (sync-worker/src/web.ts). */
+internal object WebPairing {
+    private val QR = Regex("diary-pair:([0-9a-f]{32})")
+
+    fun codeFrom(raw: String?): String? = raw?.trim()?.let { QR.matchEntire(it)?.groupValues?.get(1) }
+
+    /** The same short code the browser prints under its QR code. */
+    fun checkCode(code: String): String = code.take(6).uppercase()
+}
+
 internal object SyncUrlValidator {
     fun normalizeAndValidate(raw: String): String? {
         val trimmed = raw.trim().trimEnd('/')
@@ -307,6 +317,16 @@ internal object HttpSyncTransport : SyncTransport {
             body.toString(),
         )
         return conflictOrApplied(status, parseSettings(json.row("settings")))
+    }
+
+    /** Lets the browser that shows [code] read the diary (read-only session cookie). */
+    fun approveWebPairing(credentials: SyncCredentials, code: String, density: Float) {
+        val body = JSONObject().put("code", code).put("density", density.toDouble())
+        requestJson(credentials, "POST", "/v1/web/approve", body.toString())
+    }
+
+    fun signOutWebSessions(credentials: SyncCredentials) {
+        requestJson(credentials, "DELETE", "/v1/web/sessions", null)
     }
 
     private fun JSONObject.row(name: String): JSONObject =
@@ -1765,6 +1785,25 @@ internal object CloudflareSyncManager {
                 SyncConfigStore.recordError(appContext, msg)
                 onDone(Result.failure(error))
             }
+        }
+    }
+
+    /** Runs a web companion call off the main thread; [onDone] runs on the executor thread. */
+    fun webAsync(
+        context: Context,
+        call: (SyncCredentials) -> Unit,
+        onDone: (Result<Unit>) -> Unit,
+    ) {
+        val appContext = context.applicationContext
+        executor.execute {
+            val creds = SyncConfigStore.loadCredentials(appContext)
+            onDone(
+                if (creds == null) {
+                    Result.failure(IllegalStateException(appContext.getString(R.string.sync_status_not_configured)))
+                } else {
+                    runCatching { call(creds) }
+                },
+            )
         }
     }
 

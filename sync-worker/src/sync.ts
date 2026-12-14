@@ -1,4 +1,5 @@
 import { timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
+import { handleWebOwner, handleWebPublic, hasWebSession } from "./web.ts";
 
 export interface DayRow {
   date: string;
@@ -216,18 +217,32 @@ export async function handleSyncRequest(
     return jsonResponse({ error: "SYNC_TOKEN secret is not configured" }, 503);
   }
 
-  const authorized = await verifyBearerToken(
-    request.headers.get("Authorization"),
-    token,
-  );
-  if (!authorized) {
-    return jsonResponse({ error: "Unauthorized" }, 401);
-  }
-
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
   const now = () => (runtime.now ? runtime.now() : Date.now());
+
+  if (path.startsWith("/web/")) {
+    return handleWebPublic(request, runtime.db, now());
+  }
+
+  const authorized = await verifyBearerToken(
+    request.headers.get("Authorization"),
+    token,
+  );
+  // A paired browser may read (every GET below) but never write or manage pairing.
+  const webReader =
+    !authorized &&
+    method === "GET" &&
+    !path.startsWith("/v1/web/") &&
+    (await hasWebSession(request, runtime.db, now()));
+  if (!authorized && !webReader) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+
+  if (path.startsWith("/v1/web/")) {
+    return handleWebOwner(request, runtime.db, now());
+  }
 
   if (method === "GET" && path === "/v1/health") {
     return jsonResponse({ ok: true, serverTime: now() });
