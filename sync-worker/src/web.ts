@@ -1,6 +1,7 @@
 // Web companion sign-in: the browser asks for a pairing code and shows it as a QR code. The
 // Android app scans it and approves the code with the sync token. The browser, which alone
-// knows the poll secret, then trades the approved code for a session cookie: GET everything, PUT a day's items only.
+// knows the poll secret, then trades the approved code for a session cookie that may do what the app
+// does with days, media, and pins, but not change settings or sign-ins (see webAllowed in sync.ts).
 import type { SqlDb } from "./sync.ts";
 
 export const SESSION_COOKIE = "diary_web";

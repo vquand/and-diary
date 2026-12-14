@@ -350,7 +350,7 @@ internal object HttpSyncTransport : SyncTransport {
         return conflictOrApplied(status, parseSettings(json.row("settings")))
     }
 
-    /** Lets the browser that shows [code] read the diary (read-only session cookie). */
+    /** Signs in the browser that shows [code]: its session cookie may edit days, media, and pins. */
     fun approveWebPairing(credentials: SyncCredentials, code: String, density: Float) {
         val body = JSONObject().put("code", code).put("density", density.toDouble())
         requestJson(credentials, "POST", "/v1/web/approve", body.toString())
