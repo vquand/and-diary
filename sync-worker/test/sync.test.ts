@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { handleSyncRequest, type BlobStore, type SqlDb } from "../src/sync.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATION_SQL = ["0001_init.sql", "0002_web.sql"]
+const MIGRATION_SQL = ["0001_init.sql", "0002_web.sql", "0003_app_updated_at.sql"]
   .map((name) => fs.readFileSync(path.join(__dirname, "../migrations", name), "utf8"))
   .join("\n");
 

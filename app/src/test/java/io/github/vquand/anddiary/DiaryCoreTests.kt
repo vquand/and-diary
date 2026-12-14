@@ -1563,8 +1563,8 @@ class DiaryCoreTests {
         assertTrue(WebTextMerge.applies(meta(null), remoteDay(null))) // only a browser wrote the day
         assertFalse(WebTextMerge.applies(meta(10), remoteDay(12)))     // another device wrote it
         assertFalse(WebTextMerge.applies(meta(10), remoteDay(10, deleted = true)))
-        // A Worker without the web companion never says; then nothing is merged.
-        assertFalse(WebTextMerge.applies(meta(null), remoteDay(RemoteDay.UNKNOWN)))
+        // A Worker without the web companion sends no appUpdatedAt: every day reads as an app write.
+        assertFalse(WebTextMerge.applies(meta(null), RemoteDay("2026-12-14", 20, 1, false, null, null, "[]", null)))
         // Based on an earlier browser write (version 15 over app write 10): a newer browser write still merges.
         assertTrue(WebTextMerge.applies(meta(15).copy(baseAppUpdatedAt = 10), remoteDay(10)))
     }

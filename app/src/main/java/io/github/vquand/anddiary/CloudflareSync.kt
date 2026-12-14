@@ -50,14 +50,11 @@ internal data class RemoteDay(
     val itemsSha256: String?,
     /**
      * updatedAt of the last write by an app. A web companion write keeps it and changes only `text`
-     * items. Null: only a browser has written the day. [UNKNOWN]: the Worker predates the web companion.
+     * items. Null: only a browser has written the day. A Worker without the web companion takes no
+     * browser writes, so its days default to [updatedAt].
      */
-    val appUpdatedAt: Long? = UNKNOWN,
-) {
-    companion object {
-        const val UNKNOWN = Long.MIN_VALUE
-    }
-}
+    val appUpdatedAt: Long? = updatedAt,
+)
 
 internal data class RemotePin(
     val date: String,
@@ -157,7 +154,7 @@ internal object WebTextMerge {
      * limits to `text` items. Both null: no app has written the day yet.
      */
     fun applies(local: LocalDayMeta, remote: RemoteDay): Boolean =
-        !remote.deleted && remote.appUpdatedAt != RemoteDay.UNKNOWN && remote.appUpdatedAt == local.baseAppUpdatedAt
+        !remote.deleted && remote.appUpdatedAt == local.baseAppUpdatedAt
 
     /**
      * Local items win, except text: its words, style and size come from the browser, its place and
@@ -519,7 +516,7 @@ internal object HttpSyncTransport : SyncTransport {
         itemsJson = obj.optString("itemsJson", "").takeIf { it.isNotEmpty() && !obj.isNull("itemsJson") },
         itemsSha256 = obj.optString("itemsSha256", "").takeIf { it.isNotEmpty() && !obj.isNull("itemsSha256") },
         appUpdatedAt = when {
-            !obj.has("appUpdatedAt") -> RemoteDay.UNKNOWN
+            !obj.has("appUpdatedAt") -> obj.getLong("updatedAt")
             obj.isNull("appUpdatedAt") -> null
             else -> obj.getLong("appUpdatedAt")
         },
