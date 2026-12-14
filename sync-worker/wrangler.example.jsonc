@@ -10,7 +10,7 @@
   // copied into web/art (gitignored) before each deploy or dev run.
   "assets": { "directory": "./web" },
   "build": {
-    "command": "rm -rf web/art && mkdir -p web/art && cp -r ../assets/stickers ../assets/washi web/art/"
+    "command": "rm -rf web/art && mkdir -p web/art && cp -r ../assets/stickers ../assets/washi ../assets/fonts web/art/"
   },
   "observability": {
     "enabled": true,

@@ -5,6 +5,23 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object LassoGeometry {
+    /**
+     * A mouse draws the lasso as a polygon, one click per corner. A click on the first corner, or a
+     * double-click (the second click landing on the corner the first one added), closes it.
+     */
+    fun closesMousePolygon(
+        points: List<Pair<Float, Float>>,
+        x: Float,
+        y: Float,
+        closeRadius: Float,
+        sinceLastClickMs: Long,
+        doubleClickMs: Long = 400L,
+    ): Boolean {
+        if (points.size < 3) return false
+        fun near(p: Pair<Float, Float>) = kotlin.math.hypot(p.first - x, p.second - y) <= closeRadius
+        return near(points.first()) || (sinceLastClickMs <= doubleClickMs && near(points.last()))
+    }
+
 
     // MotionEvent.TOOL_TYPE_FINGER == 1 (compile-time constant, safe for plain JVM tests).
     private const val TOOL_TYPE_FINGER = 1

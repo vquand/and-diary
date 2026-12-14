@@ -61,7 +61,7 @@ npm run deploy
 
 The Worker also serves a web page at its own `https://...workers.dev` URL (files in `web/`). It shows the calendar with pins and each synced day: ink, stickers, washi tape, photos, video, and audio, plus song, hanzi, and contour cards.
 
-You can also type on a page with the keyboard. Click the page where the text should start; it snaps to the ruled line. Click typed text to change it, and empty it to remove it. Ctrl+Enter or clicking away saves, and Esc cancels. The text is saved as a `text` item and shows on the tablet after its next sync.
+You can also type on a page with the keyboard. Click the page where the text should start; it snaps to the ruled line. Click typed text to change it, and empty it to remove it. Ctrl+Enter or clicking away saves, and Esc cancels. While typing, the bar above the text picks the font (System, Patrick Hand, Dancing Script, Lora, Mali), the size, and the colour (the app's ink colours or any custom colour). A new text box starts with the last style you used. The text is saved as a `text` item and shows on the tablet after its next sync.
 
 To sign in a browser:
 

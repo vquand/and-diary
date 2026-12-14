@@ -25,6 +25,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.concurrent.withLock
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -54,6 +55,31 @@ internal enum class PaperItemKind(val wire: String) {
 
     companion object {
         fun fromWire(value: String): PaperItemKind? = entries.firstOrNull { it.wire == value }
+    }
+}
+
+/**
+ * A `text` item's style, kept in its otherwise unused `ref` as `font|sizeDp|AARRGGBB`
+ * (sync-worker/web/app.js writes it). An empty or unknown part falls back to the default.
+ */
+internal data class TextStyle(val font: String = "", val sizeDp: Float = DEFAULT_SIZE_DP, val color: Int? = null) {
+    /** Lines snap to the page's 32dp rules: one rule per line, two for large type. */
+    val lineDp: Float get() = 32f * max(1f, ceil(sizeDp * 1.3f / 32f))
+
+    companion object {
+        const val DEFAULT_SIZE_DP = 20f
+
+        /** Bundled in assets/fonts/<id>.ttf (SIL OFL); "" is the system font. */
+        val FONTS = listOf("patrick_hand", "dancing_script", "lora", "mali")
+
+        fun parse(ref: String): TextStyle {
+            val parts = ref.split('|')
+            return TextStyle(
+                font = parts.getOrNull(0)?.takeIf { it in FONTS }.orEmpty(),
+                sizeDp = parts.getOrNull(1)?.toFloatOrNull()?.takeIf { it in 8f..96f } ?: DEFAULT_SIZE_DP,
+                color = parts.getOrNull(2)?.takeIf { it.length == 8 }?.toLongOrNull(16)?.toInt(),
+            )
+        }
     }
 }
 
@@ -227,6 +253,8 @@ internal data class StickerCatalog(
 }
 
 internal class PaperItemsStore(private val context: Context, val date: LocalDate) {
+    val assets: android.content.res.AssetManager get() = context.assets
+
     val state = DayState.of(date)
     private val itemsFile = AtomicFile(File(context.filesDir, "entries/$date.items"))
     private val mediaDir = File(context.filesDir, "media/$date")

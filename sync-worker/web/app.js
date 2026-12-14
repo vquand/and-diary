@@ -235,8 +235,7 @@ function itemNode(item, date, cat, k, density) {
     case "text":
       node.classList.add("text");
       node.textContent = item.label;
-      s.fontSize = `${TEXT_SIZE_DP * density * k}px`;
-      s.lineHeight = `${LINE_DP * density * k}px`;
+      applyTextStyle(node, parseStyle(item.ref), density, k);
       break;
     case "contour":
       card(item.label || "Contour");
@@ -273,9 +272,41 @@ function drawStrokes(ctx, strokes) {
   }
 }
 
-// Typed text: the same metrics as the app's PaperItemRenderer.drawTextItem, in dp.
-const TEXT_SIZE_DP = 20;
-const LINE_DP = 32;
+// Typed text. The style lives in the item's `ref` as `font|sizeDp|AARRGGBB`; the app's TextStyle
+// reads the same format and PaperItemRenderer.drawTextItem uses the same metrics.
+const RULE_DP = 32;
+const FONTS = [["", "System"], ["patrick_hand", "Patrick Hand"], ["dancing_script", "Dancing Script"], ["lora", "Lora"], ["mali", "Mali"]];
+const SIZES = [16, 20, 24, 32, 40];
+const DEFAULT_COLOR = "302e29";
+// The app's ink swatches (BrushBank.INK_SWATCHES).
+const SWATCHES = ["272320", "283948", "984631", "245850", "36496e", "986315", "765499", "6e4b3a"];
+
+function parseStyle(ref) {
+  const [font = "", size = "", color = ""] = String(ref || "").split("|");
+  const n = Number(size);
+  return {
+    font: FONTS.some(([id]) => id === font) ? font : "",
+    size: n >= 8 && n <= 96 ? n : 20,
+    color: /^[0-9a-f]{8}$/i.test(color) ? color.slice(2).toLowerCase() : DEFAULT_COLOR,
+  };
+}
+
+const styleRef = (st) => `${st.font}|${st.size}|ff${st.color}`;
+const lineDp = (size) => RULE_DP * Math.max(1, Math.ceil((size * 1.3) / RULE_DP));
+const fontFamily = (font) => (font ? `"Diary ${font}", system-ui, sans-serif` : "system-ui, sans-serif");
+
+function applyTextStyle(node, st, density, k) {
+  Object.assign(node.style, {
+    fontFamily: fontFamily(st.font),
+    fontSize: `${st.size * density * k}px`,
+    lineHeight: `${lineDp(st.size) * density * k}px`,
+    color: `#${st.color}`,
+  });
+}
+
+function lastStyle() {
+  return parseStyle(localStorage.getItem("textStyle"));
+}
 
 function parseItems(day) {
   if (!day || day.deleted || !day.itemsJson) return [];
@@ -392,25 +423,74 @@ function renderDay(date, strokes, cat, density) {
 
   const openEditor = (item, x, y) => {
     editing = true;
-    const line = LINE_DP * density * k;
+    const st = item ? parseStyle(item.ref) : lastStyle();
+    const box = el("div", "editor-box");
     const ta = el("textarea", "editor");
     ta.setAttribute("aria-label", "Text on the page");
     ta.value = item?.label ?? "";
     const width = item ? item.width * k : Math.max(160 * density * k, Math.min(480 * density * k, pageW * k - x * k - 16 * density * k));
-    Object.assign(ta.style, {
-      left: `${x * k}px`,
-      top: `${y * k}px`,
-      width: `${width}px`,
-      fontSize: `${TEXT_SIZE_DP * density * k}px`,
-      lineHeight: `${line}px`,
-    });
+    box.style.left = `${x * k}px`;
+    box.style.top = `${y * k}px`;
+    ta.style.width = `${width}px`;
     const grow = () => {
+      const line = lineDp(st.size) * density * k;
       ta.style.height = "0";
       ta.style.height = `${Math.max(1, Math.ceil((ta.scrollHeight - 1) / line)) * line}px`;
     };
+    const restyle = () => {
+      applyTextStyle(ta, st, density, k);
+      grow();
+      if (st.font) document.fonts.load(`16px ${fontFamily(st.font)}`).then(grow, () => {});
+      if (!item) localStorage.setItem("textStyle", styleRef(st));
+    };
+
+    // Style bar above the text: font, size, colour.
+    const bar = el("div", "style-bar");
+    const fontSel = el("select");
+    fontSel.setAttribute("aria-label", "Font");
+    for (const [id, name] of FONTS) {
+      const opt = el("option", null, name);
+      opt.value = id;
+      opt.style.fontFamily = fontFamily(id);
+      fontSel.append(opt);
+    }
+    fontSel.value = st.font;
+    const sizeSel = el("select");
+    sizeSel.setAttribute("aria-label", "Size");
+    for (const n of new Set([...SIZES, st.size])) {
+      const opt = el("option", null, String(n));
+      opt.value = String(n);
+      sizeSel.append(opt);
+    }
+    sizeSel.value = String(st.size);
+    const custom = el("input");
+    custom.type = "color";
+    custom.setAttribute("aria-label", "Custom colour");
+    custom.value = `#${st.color}`;
+    const swatches = SWATCHES.map((hex) => {
+      const b = el("button", "swatch");
+      b.type = "button";
+      b.style.background = `#${hex}`;
+      b.setAttribute("aria-label", `Colour #${hex}`);
+      // Keep focus (and the caret) in the text while picking a colour.
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.addEventListener("click", () => {
+        st.color = hex;
+        custom.value = `#${hex}`;
+        restyle();
+      });
+      return b;
+    });
+    fontSel.addEventListener("change", () => { st.font = fontSel.value; restyle(); ta.focus(); });
+    sizeSel.addEventListener("change", () => { st.size = Number(sizeSel.value); restyle(); ta.focus(); });
+    custom.addEventListener("input", () => { st.color = custom.value.slice(1).toLowerCase(); restyle(); });
+    bar.append(fontSel, sizeSel, ...swatches, custom);
+    if (y * k < 48) bar.classList.add("below"); // no room above the first line
+
     if (item) sheet.querySelector(`[data-id="${CSS.escape(item.id)}"]`)?.remove();
-    sheet.append(ta);
-    grow();
+    box.append(bar, ta);
+    sheet.append(box);
+    restyle();
     ta.focus();
 
     let done = false;
@@ -418,7 +498,8 @@ function renderDay(date, strokes, cat, density) {
       if (done) return;
       done = true;
       const text = ta.value.replace(/\s+$/, "");
-      if (!save || text === (item?.label ?? "")) return rerender();
+      const ref = styleRef(st);
+      if (!save || (text === (item?.label ?? "") && (!item || ref === styleRef(parseStyle(item.ref))))) return rerender();
       const size = { width: Math.round(width / k), height: Math.round(ta.offsetHeight / k) };
       ta.disabled = true;
       status.textContent = "Saving…";
@@ -426,9 +507,9 @@ function renderDay(date, strokes, cat, density) {
         await saveItems(date, (list) => {
           const at = item ? list.findIndex((it) => it.id === item.id) : -1;
           if (at >= 0 && !text) list.splice(at, 1);
-          else if (at >= 0) list[at] = { ...list[at], label: text, ...size };
+          else if (at >= 0) list[at] = { ...list[at], ref, label: text, ...size };
           else if (text) {
-            list.push({ id: item?.id ?? crypto.randomUUID(), kind: "text", ref: "", label: text, durationMs: 0, x: Math.round(x), y: Math.round(y), ...size, rotation: 0, score: 0 });
+            list.push({ id: item?.id ?? crypto.randomUUID(), kind: "text", ref, label: text, durationMs: 0, x: Math.round(x), y: Math.round(y), ...size, rotation: 0, score: 0 });
           }
           return list;
         });
@@ -442,8 +523,11 @@ function renderDay(date, strokes, cat, density) {
       }
     };
     ta.addEventListener("input", grow);
-    ta.addEventListener("blur", () => finish(true));
-    ta.addEventListener("keydown", (e) => {
+    // Leaving the text and its style bar saves; moving between them does not.
+    box.addEventListener("focusout", (e) => {
+      if (!box.contains(e.relatedTarget)) finish(true);
+    });
+    box.addEventListener("keydown", (e) => {
       if (e.key === "Escape") finish(false);
       else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) finish(true);
     });
@@ -460,7 +544,7 @@ function renderDay(date, strokes, cat, density) {
     if (hit) return; // stickers, photos, media keep their own clicks
     const box = sheet.getBoundingClientRect();
     const x = (e.clientX - box.left) / k;
-    const y = Math.floor((e.clientY - box.top) / k / (LINE_DP * density)) * LINE_DP * density; // snap to a ruled line
+    const y = Math.floor((e.clientY - box.top) / k / (RULE_DP * density)) * RULE_DP * density; // snap to a ruled line
     openEditor(null, x, y);
   });
 

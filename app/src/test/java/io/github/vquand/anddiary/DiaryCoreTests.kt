@@ -1537,6 +1537,25 @@ class DiaryCoreTests {
     }
 
     @Test
+    fun textStyleReadsTheWebFormatAndFallsBack() {
+        assertEquals(TextStyle("lora", 32f, 0xff984631.toInt()), TextStyle.parse("lora|32|ff984631"))
+        assertEquals(64f, TextStyle.parse("lora|32|ff984631").lineDp, 0f)
+        assertEquals(32f, TextStyle.parse("mali|24|").lineDp, 0f)
+        assertEquals(TextStyle(), TextStyle.parse(""))
+        assertEquals(TextStyle(), TextStyle.parse("comic_sans|500|zz"))
+    }
+
+    @Test
+    fun mouseLassoClosesOnFirstCornerOrDoubleClick() {
+        val corners = listOf(0f to 0f, 100f to 0f, 100f to 100f)
+        assertTrue(LassoGeometry.closesMousePolygon(corners, 4f, 3f, 10f, sinceLastClickMs = 5_000))
+        assertTrue(LassoGeometry.closesMousePolygon(corners, 101f, 99f, 10f, sinceLastClickMs = 200))
+        assertFalse(LassoGeometry.closesMousePolygon(corners, 101f, 99f, 10f, sinceLastClickMs = 900))
+        assertFalse(LassoGeometry.closesMousePolygon(corners, 50f, 80f, 10f, sinceLastClickMs = 200))
+        assertFalse(LassoGeometry.closesMousePolygon(corners.take(2), 1f, 1f, 10f, sinceLastClickMs = 200))
+    }
+
+    @Test
     fun webPairingReadsOnlyDiarySignInCodes() {
         val code = "0123456789abcdef0123456789abcdef"
         assertEquals(code, WebPairing.codeFrom(" diary-pair:$code\n"))

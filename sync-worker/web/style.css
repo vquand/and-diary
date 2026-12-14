@@ -1,3 +1,7 @@
+@font-face { font-family: "Diary patrick_hand"; src: url("/art/fonts/patrick_hand.ttf"); font-display: swap; }
+@font-face { font-family: "Diary dancing_script"; src: url("/art/fonts/dancing_script.ttf"); font-display: swap; }
+@font-face { font-family: "Diary lora"; src: url("/art/fonts/lora.ttf"); font-display: swap; }
+@font-face { font-family: "Diary mali"; src: url("/art/fonts/mali.ttf"); font-display: swap; }
 :root {
   --paper: #f8f3e8; --wash: #eee5d5; --rule: #e0d7c6; --text: #302e29; --muted: #736c60; --accent: #984631;
   color-scheme: light dark;
@@ -36,4 +40,10 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .card audio { width: 100%; margin-top: 4px; }
 .sheet { cursor: text; }
 .item.text { display: block; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
-.editor { position: absolute; z-index: 1; margin: 0; padding: 0; border: none; outline: 1px dashed #984631; background: rgb(248 243 232 / .85); color: #302e29; font-family: inherit; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.editor-box { position: absolute; z-index: 1; }
+.style-bar { position: absolute; bottom: 100%; left: 0; display: flex; gap: 4px; align-items: center; padding: 4px; margin-bottom: 4px; background: #eee5d5; border: 1px solid #e0d7c6; border-radius: 8px; white-space: nowrap; cursor: default; }
+.style-bar select { font: 13px system-ui, sans-serif; color: #302e29; }
+.style-bar .swatch { width: 20px; height: 20px; padding: 0; border: 2px solid #f8f3e8; border-radius: 50%; cursor: pointer; }
+.style-bar input[type="color"] { width: 28px; height: 24px; padding: 0; border: none; background: none; }
+.editor { display: block; margin: 0; padding: 0; border: none; outline: 1px dashed #984631; background: rgb(248 243 232 / .85); color: #302e29; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.style-bar.below { bottom: auto; top: 100%; margin: 4px 0 0; }
