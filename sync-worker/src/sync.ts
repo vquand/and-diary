@@ -137,6 +137,8 @@ const isText = (it: Item) => it?.kind === "text";
 const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
 // PaperItemKind storage names; the app cannot open a day with any other kind.
 const ITEM_KINDS = new Set(["sticker", "photo", "video", "audio", "hanzi", "contour", "washi_tape", "song", "text"]);
+// PaperItemKind.isMediaBacked: the app opens File(mediaDir, ref) for these, so ref must be a plain file name.
+const MEDIA_KINDS = new Set(["photo", "video", "audio", "contour", "song"]);
 
 /** Why the app could not read these items (PaperItemsStore.decodeItemsJson), or null. */
 export function browserItemsProblem(itemsJson: string | null): string | null {
@@ -147,6 +149,7 @@ export function browserItemsProblem(itemsJson: string | null): string | null {
       it !== null && typeof it === "object" && ITEM_KINDS.has(it.kind as string) &&
       typeof it.id === "string" && it.id !== "" &&
       typeof it.ref === "string" && typeof it.label === "string" &&
+      (!MEDIA_KINDS.has(it.kind as string) || (SAFE_FILENAME_RE.test(it.ref) && !it.ref.includes(".."))) &&
       ["x", "y", "width", "height"].every((key) => finite(it[key])) &&
       ["rotation", "durationMs", "score"].every((key) => it[key] === undefined || finite(it[key]));
     if (!ok) return "Invalid item";
@@ -591,6 +594,9 @@ export async function handleSyncRequest(
           "Content-Type": row.content_type || obj.contentType || "application/octet-stream",
           "Cache-Control": "no-store",
           "X-Content-Sha256": row.sha256,
+          // Uploads are user content on the session's origin: never let an HTML or SVG upload run script.
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "sandbox",
         },
       });
     }

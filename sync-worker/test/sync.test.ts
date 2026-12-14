@@ -247,6 +247,8 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     );
     assert.equal(getMedia.status, 200);
     assert.equal(getMedia.headers.get("X-Content-Sha256"), mediaSha);
+    assert.equal(getMedia.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.equal(getMedia.headers.get("Content-Security-Policy"), "sandbox");
     assert.deepEqual(new Uint8Array(await getMedia.arrayBuffer()), new Uint8Array([1, 2, 3, 4]));
 
     // 7. Delete day cleans up R2 ink blob and records tombstone after cursor
@@ -408,7 +410,7 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     assert.deepEqual([row().updated_at, row().items_json], [250, '["race"]']);
   });
 
-  it("pairs a browser through the app and lets it read and type text only", async () => {
+  it("pairs a browser through the app and lets it edit days, media, and pins", async () => {
     const { call, token, rewindClock } = createSqliteTestHarness();
     const post = (p: string, body: unknown, headers: Record<string, string> = {}) =>
       call(new Request(`https://sync.example${p}`, {
@@ -469,6 +471,9 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     const text = JSON.stringify([...JSON.parse(sticker), textItem]);
     assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: "{oops", baseUpdatedAt: 10 })).status, 400);
     assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: JSON.stringify([{ ...textItem, x: "1" }]), baseUpdatedAt: 10 })).status, 400);
+    // A media item's ref is a file name in the day's media folder, never a path out of it.
+    const escape = { ...textItem, kind: "photo", ref: "../settings.txt" };
+    assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: JSON.stringify([escape]), baseUpdatedAt: 10 })).status, 400);
     assert.equal((await webPut({ updatedAt: 20, ...ink, itemsJson: JSON.stringify([{ ...textItem, kind: "poster" }]), baseUpdatedAt: 10 })).status, 400);
     const typed = await webPut({ updatedAt: 20, ...ink, itemsJson: text, baseUpdatedAt: 10 });
     assert.equal(typed.status, 200);

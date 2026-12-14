@@ -200,7 +200,7 @@ async function loadCatalogs() {
 
 let editor = null; // the open day's editor
 
-async function showDay(date) {
+async function showDay(date, run) {
   titleEl.textContent = new Date(`${date}T00:00`).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   show(el("p", "muted", "Loading…"));
   const density = Number(localStorage.getItem("density")) || 2;
@@ -209,7 +209,7 @@ async function showDay(date) {
     day && !day.deleted && day.inkR2Key ? get(`/v1/days/${date}/ink`).then((r) => r.arrayBuffer()).then(decodeInkFile) : [],
     loadCatalogs(),
   ]);
-  if (location.hash.slice(1) !== date) return; // navigated away while loading
+  if (run !== routeRun) return; // navigated away while loading
   editor = openDayEditor({
     host: main,
     date,
@@ -238,14 +238,18 @@ async function leaveDay() {
 
 // ---- Routing -------------------------------------------------------------------------------
 
+let routeRun = 0; // a newer route() makes an older one stop after its next await
+
 async function route() {
   pairRun++;
+  const run = ++routeRun;
   try {
     await leaveDay();
     if (!days) await load();
+    if (run !== routeRun) return;
     logoutBtn.hidden = false;
     const date = location.hash.slice(1);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) await showDay(date);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) await showDay(date, run);
     else showCalendar();
   } catch (error) {
     if (error instanceof AuthError) return pair();

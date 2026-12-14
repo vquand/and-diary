@@ -275,13 +275,19 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   const prefs = loadPrefs();
   const savePrefs = () => localStorage.setItem("webTools", JSON.stringify(prefs));
   const dp = (v) => v * density;
+  const savedUnit = Number(localStorage.getItem("unitCm"));
   const unitCm = strokes.map((s) => unitLengthOf(s.tail)).find((u) => u > 0)
-    ?? (Number(localStorage.getItem("unitCm")) || 2.54 / (160 * density));
+    ?? (Number.isFinite(savedUnit) && savedUnit > 0 && savedUnit < 1 ? savedUnit : 2.54 / (160 * density));
   localStorage.setItem("unitCm", String(unitCm));
 
   let base = day; // the server row the next save is based on
   let state = { strokes, items: parseItems(day) };
-  let inkDirty = false;
+  // The strokes and ink fields the server has now: states are never changed in place, so a
+  // different strokes array means the ink must be uploaded again.
+  let uploaded = {
+    strokes: state.strokes,
+    ink: { inkR2Key: day?.inkR2Key ?? null, inkSha256: day?.inkSha256 ?? null, inkBytes: day?.inkBytes ?? 0 },
+  };
   const undo = [];
   const redo = [];
   let sel = null; // { strokes: Set<index>, items: Set<id> }
@@ -375,7 +381,6 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     if (undo.length > HISTORY) undo.shift();
     redo.length = 0;
     state = next;
-    if (ink) inkDirty = true;
     afterChange();
   }
 
@@ -383,7 +388,6 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     if (!from.length) return;
     to.push(state);
     state = from.pop();
-    inkDirty = true;
     sel = null;
     afterChange();
   }
@@ -403,25 +407,34 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   let saveTimer = 0;
   let saving = null;
   let pending = false;
+  let stopped = false; // after a conflict or sign-out: this editor never saves again
+  let disposed = false;
+  let failed = false;
+  let version = 0; // bumped by every change
+  let savedVersion = 0; // the version the server has
   function scheduleSave() {
+    version++;
     clearTimeout(saveTimer);
     status.textContent = "Unsaved changes";
     saveTimer = setTimeout(save, 800);
   }
 
   async function save() {
+    if (stopped) return;
     if (saving) {
       pending = true;
       return saving;
     }
     saving = (async () => {
+      const snapVersion = version;
+      if (snapVersion === savedVersion) return;
+      failed = false;
       status.textContent = "Saving…";
       try {
         const snapshot = state;
         const empty = !snapshot.strokes.length && !snapshot.items.length;
-        let ink = { inkR2Key: base?.inkR2Key ?? null, inkSha256: base?.inkSha256 ?? null, inkBytes: base?.inkBytes ?? 0 };
-        if (inkDirty && !empty) {
-          inkDirty = false;
+        let ink = uploaded.ink;
+        if (!empty && snapshot.strokes !== uploaded.strokes) {
           if (snapshot.strokes.length) {
             const bytes = await encodeInkFile(snapshot.strokes);
             const sha = await sha256Hex(bytes);
@@ -434,6 +447,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
         }
         const itemsJson = snapshot.items.length ? JSON.stringify(snapshot.items) : null;
         if (empty && (!base || base.deleted)) {
+          savedVersion = snapVersion;
           status.textContent = "";
           return;
         }
@@ -455,16 +469,22 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
         if (res.status === 409) throw new ConflictError(body.day);
         await check(res, body);
         base = body.day;
+        uploaded = { strokes: snapshot.strokes, ink: empty ? { inkR2Key: null, inkSha256: null, inkBytes: 0 } : ink };
+        savedVersion = snapVersion;
         onSaved(base);
-        status.textContent = "Saved";
+        status.textContent = savedVersion === version ? "Saved" : "Unsaved changes";
       } catch (error) {
-        if (error instanceof AuthError) return onAuth();
-        if (error instanceof ConflictError) return onConflict(error.day);
-        inkDirty = true;
+        if (error instanceof AuthError || error instanceof ConflictError) {
+          stopped = true;
+          pending = false;
+          clearTimeout(saveTimer);
+          return error instanceof AuthError ? onAuth() : onConflict(error.day);
+        }
+        failed = true;
         status.textContent = `Not saved: ${error.message}`;
       } finally {
         saving = null;
-        if (pending) {
+        if (pending && !stopped) {
           pending = false;
           save();
         }
@@ -518,9 +538,13 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   const redoBtn = button("Redo", "Redo (Ctrl+Shift+Z)", () => step(redo, undo));
   const deleteDayBtn = button("Delete diary", "Clear this day's ink, items and media", () => {
     if (!state.strokes.length && !state.items.length) return;
-    if (!confirm("Delete this diary? Its ink, items and media are removed from every device.")) return;
+    if (!confirm("Delete this diary? Its ink, items and media are removed from every device. This cannot be undone.")) return;
     sel = null;
     commit({ strokes: [], items: [] }, { ink: true });
+    // The Worker deletes the day's media with it, so an undo could only bring back broken photos.
+    undo.length = 0;
+    redo.length = 0;
+    updateToolbar();
   }, "danger");
   toolbar.append(undoBtn, redoBtn, deleteDayBtn, status);
 
@@ -631,6 +655,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     return [(e.clientX - r.left) / k, (e.clientY - r.top) / k];
   };
   let gesture = null;
+  let gestureId = null; // the pointer that owns the gesture; others (a palm, a second finger) are ignored
 
   surface.addEventListener("pointerdown", (e) => {
     if (e.button === 2) return; // right-click: see contextmenu
@@ -646,24 +671,30 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       textClick(x, y);
       return;
     }
-    if (gesture) surface.setPointerCapture(e.pointerId);
+    if (gesture) {
+      gestureId = e.pointerId;
+      surface.setPointerCapture(e.pointerId);
+    }
   });
   surface.addEventListener("pointermove", (e) => {
     if (gesture) {
-      for (const ev of e.getCoalescedEvents?.() ?? [e]) gesture.move(ev, ...toPage(ev));
+      if (e.pointerId !== gestureId) return;
+      const events = e.getCoalescedEvents?.();
+      for (const ev of events?.length ? events : [e]) gesture.move(ev, ...toPage(ev));
     } else if (lasso?.clicks) {
       lasso.hover = toPage(e);
       renderOverlay();
     }
   });
   const end = (e) => {
-    if (!gesture) return;
+    if (!gesture || e.pointerId !== gestureId) return;
     const g = gesture;
     gesture = null;
     g.end(e, ...toPage(e));
   };
   surface.addEventListener("pointerup", end);
   surface.addEventListener("pointercancel", (e) => {
+    if (e.pointerId !== gestureId) return;
     const g = gesture;
     gesture = null;
     g?.cancel?.();
@@ -738,9 +769,10 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       last = [px, py];
       const next = kept.filter((s) => !s.points.some((p, i) => {
         const q = s.points[i - 1] ?? p;
-        // Distance between the eraser's segment and the stroke's, approximated at both ends.
+        // Distance between the eraser's segment and the stroke's: near either end, or crossing.
         const reach = radius + s.size / 2;
-        return distToSegment(p.x, p.y, lx, ly, px, py) < reach || distToSegment(px, py, q.x, q.y, p.x, p.y) < reach;
+        return distToSegment(p.x, p.y, lx, ly, px, py) < reach || distToSegment(px, py, q.x, q.y, p.x, p.y) < reach ||
+          segmentsCross([lx, ly], [px, py], [q.x, q.y], [p.x, p.y]);
       }));
       if (next.length !== kept.length) {
         kept = next;
@@ -871,8 +903,10 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
         renderOverlay();
         return startTransform("move", selectionBox(), x, y);
       }
-      sel = null;
     }
+    // A click on blank paper only drops the selection; a drag from there still draws a lasso.
+    const hadSelection = !lasso && sel !== null;
+    sel = lasso ? sel : null;
     // A drag draws a freehand lasso; clicks add corners of a polygon.
     const down = [x, y];
     let dragged = false;
@@ -893,6 +927,10 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
           return;
         }
         const now = ev.timeStamp;
+        if (!lasso && hadSelection) {
+          renderOverlay();
+          return;
+        }
         if (!lasso) {
           lasso = { points: [down], clicks: true, hover: down, lastClick: now };
         } else {
@@ -910,6 +948,9 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
           lasso.lastClick = now;
         }
         renderOverlay();
+      },
+      cancel() {
+        if (!lasso?.clicks) lasso = null; // a cancelled drag drops its freehand lasso; a polygon stays
       },
     };
   }
@@ -1126,6 +1167,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     openText(null, x, Math.floor(y / dp(RULE_DP)) * dp(RULE_DP)); // snap to a ruled line
   }
 
+  let finishText = null; // closes the open text box, keeping its text or not
   function openText(item, x, y) {
     editingText = true;
     let st = item ? parseStyle(item.ref) : parseStyle(localStorage.getItem("textStyle"));
@@ -1199,9 +1241,11 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     ta.focus();
 
     let done = false;
+    finishText = (keep) => finish(keep);
     const finish = (keep) => {
       if (done) return;
       done = true;
+      finishText = null;
       document.removeEventListener("pointerdown", outside, true);
       // Measured before the box goes, while it still has a size.
       const size = { width: ta.offsetWidth / k, height: Math.max(dp(lineDp(st.size)), ta.offsetHeight / k) };
@@ -1301,7 +1345,9 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     if (!file) return;
     status.textContent = `Adding ${file.name}…`;
     try {
-      addItem(await importMedia(file, fileKind));
+      const item = await importMedia(file, fileKind);
+      if (disposed || stopped) return; // left the page while it uploaded
+      addItem(item);
     } catch (error) {
       if (error instanceof AuthError) return onAuth();
       status.textContent = `Could not add ${file.name}: ${error.message}`;
@@ -1392,17 +1438,32 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   document.addEventListener("keydown", onKey);
   const onResize = () => layout();
   window.addEventListener("resize", onResize);
+  // Closing the tab skips flush(): ask first while a change is not saved yet.
+  const onUnload = (e) => {
+    if (!stopped && savedVersion < version) e.preventDefault();
+  };
+  window.addEventListener("beforeunload", onUnload);
 
   layout();
   updateToolbar();
   renderOptions();
 
   return {
-    /** Saves now; call before leaving the page. */
-    flush: () => (clearTimeout(saveTimer), status.textContent === "Unsaved changes" ? save() : saving),
+    /** Saves every change now; call before leaving the page. */
+    async flush() {
+      finishText?.(true);
+      clearTimeout(saveTimer);
+      while (!stopped && savedVersion < version) {
+        await save();
+        if (failed) break;
+      }
+    },
     dispose() {
+      finishText?.(true); // the box is still on the page, so its size can be measured
+      disposed = true;
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("beforeunload", onUnload);
     },
   };
 }

@@ -77,4 +77,21 @@ describe("web ink decoder", () => {
     const again = await encodeInkFile([a, b]);
     assert.deepEqual([...again], [...file]);
   });
+
+  it("keeps orientation below 2π and reads the unit length only from field 8", async () => {
+    // 2π - tiny rounds to 4096 steps, which Ink decodes as exactly 2π and rejects; it must wrap to 0.
+    const pts = [
+      { x: 0, y: 0, t: 0, p: 1.2, tilt: 2, o: 2 * Math.PI - 1e-5 },
+      { x: 1, y: 1, t: 0.01, p: -0, tilt: 0, o: 7 },
+    ];
+    const [s] = await decodeInkFile((await encodeInkFile([{ kind: 0, argb: 0xff000000, size: 5, epsilon: 0.2, payload: null, tail: strokeTail(0.01), points: pts }])).buffer);
+    const f32 = (v: number) => Math.fround(v);
+    assert.ok(s.points.every((pt: { o: number }) => pt.o >= 0 && pt.o < f32(2 * Math.PI)), "orientation in [0, 2π)");
+    assert.equal(s.points[0].p, 1); // pressure clamped to [0, 1]
+    assert.ok(s.points[0].tilt <= f32(Math.PI / 2));
+    // No field 8, and a noise seed holding 0x45 (field 8's key byte): no unit length.
+    const tail = new Uint8Array([0x38, 3, 0x4d, 0x45, 0, 0x80, 0x7f]);
+    assert.equal(unitLengthOf(tail), null);
+    assert.ok(Math.abs(unitLengthOf(strokeTail(0.01))! - 0.01) < 1e-9);
+  });
 });

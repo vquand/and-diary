@@ -32,7 +32,11 @@ function* protoFields(buf) {
     const field = Math.floor(key / 8);
     const wire = key & 7;
     if (wire === 0) yield [field, wire, varint()];
-    else if (wire === 1) { pos += 8; }
+    else if (wire === 1) {
+      if (pos + 8 > buf.length) throw new Error("Truncated field");
+      yield [field, wire, buf.subarray(pos, pos + 8)];
+      pos += 8;
+    }
     else if (wire === 2) {
       const len = varint();
       if (pos + len > buf.length) throw new Error("Truncated field");
@@ -174,8 +178,8 @@ export function strokeTail(unitCm) {
 
 /** Field 8 of a stored stroke's tail (see strokeTail), or null. */
 export function unitLengthOf(tail) {
-  for (let i = 0; i + 5 <= tail.length; i++) {
-    if (tail[i] === 0x45) return new DataView(tail.buffer, tail.byteOffset + i + 1, 4).getFloat32(0, true);
+  for (const [field, wire, value] of protoFields(tail)) {
+    if (field === 8 && wire === 5) return Number.isFinite(value) && value > 0 ? value : null;
   }
   return null;
 }
@@ -193,12 +197,20 @@ const lenField = (field, body, out) => {
   for (const b of body) out.push(b);
 };
 
+// Ink's ranges, in steps: pressure [0, 1] and tilt [0, π/2] end at 4096 steps; orientation is
+// [0, 2π), so 4096 steps (which decodes to exactly 2π as a float) wraps to 0.
+const LIMIT = {
+  p: (q) => Math.min(Math.max(q, 0), 4096),
+  tilt: (q) => Math.min(Math.max(q, 0), 4096),
+  o: (q) => ((q % 4096) + 4096) % 4096,
+};
+
 /** A CodedNumericRun: value[i] = scale * (deltas[0] + ... + deltas[i]), offset 0. */
-function runBytes(values, scale) {
+function runBytes(values, scale, limit = (q) => q) {
   const packed = [];
   let prev = 0;
   for (const v of values) {
-    const q = Math.round(v / scale);
+    const q = limit(Math.round(v / scale));
     const d = q - prev;
     prev = q;
     varintBytes(d >= 0 ? d * 2 : -d * 2 - 1, packed);
@@ -235,7 +247,7 @@ export async function encodeBatch(points, tail) {
   lenField(2, runBytes(points.map((pt) => pt.y), STEP.y), out);
   lenField(3, runBytes(ts, STEP.t), out);
   const field = (n, key) => {
-    if (points.every((pt) => pt[key] >= 0)) lenField(n, runBytes(points.map((pt) => pt[key]), STEP[key]), out);
+    if (points.every((pt) => pt[key] >= 0)) lenField(n, runBytes(points.map((pt) => pt[key]), STEP[key], LIMIT[key]), out);
   };
   field(4, "p");
   field(5, "tilt");
