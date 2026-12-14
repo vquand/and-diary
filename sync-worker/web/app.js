@@ -12,6 +12,7 @@ const PIN_FILES = [null, "star", "heart", "flower", "sun", "important", "cat", "
 
 let days = null; // Map date -> day DTO, deleted rows included (their updatedAt is the write base)
 let pins = new Map(); // date -> pin code
+let cursor = 0; // /v1/changes high-water mark of what days and pins hold
 let pairRun = 0;
 let routeRun = 0; // a newer route() makes an older one stop after its next await
 let catalogs = null;
@@ -88,10 +89,21 @@ async function pair() {
 // ---- Calendar ------------------------------------------------------------------------------
 
 async function load() {
-  const changes = await (await get("/v1/changes?since=0")).json();
-  days = new Map(changes.days.map((d) => [d.date, d]));
+  days = new Map();
   pins = new Map();
-  for (const p of changes.pins) if (!p.deleted && p.pinCode) pins.set(p.date, p.pinCode);
+  cursor = 0;
+  await refresh();
+}
+
+/** Pulls what changed since the last load (the tablet may have synced while this page was open). */
+async function refresh() {
+  const changes = await (await get(`/v1/changes?since=${cursor}`)).json();
+  for (const d of changes.days) days.set(d.date, d);
+  for (const p of changes.pins) {
+    if (!p.deleted && p.pinCode) pins.set(p.date, p.pinCode);
+    else pins.delete(p.date);
+  }
+  cursor = changes.cursor;
 }
 
 const hasEntry = (date) => {
@@ -250,6 +262,12 @@ async function route() {
   try {
     await leaveDay();
     if (!days) await load();
+    else {
+      // Offline, the page still opens with what was loaded before.
+      await refresh().catch((error) => {
+        if (error instanceof AuthError) throw error;
+      });
+    }
     if (run !== routeRun) return;
     logoutBtn.hidden = false;
     const date = location.hash.slice(1);

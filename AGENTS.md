@@ -75,7 +75,7 @@ assets/ribbons/             song practice ribbons: traditional.webp (ink-wash la
 assets/hanzi/strokes.txt.gz stroke medians for ~9.5k characters (Make Me a Hanzi, Arphic PL; tools/import_hanzi_strokes.py); packaged inflated as hanzi/strokes.txt
 app/src/debug/res/          debug-only overrides: label "Diary (debug)", red-framed icon
 sync-worker/                self-hosted Cloudflare Worker (D1 + R2) and scripts/setup.sh
-sync-worker/web/            web companion served by the Worker: calendar with pins, day editor with the app's tools (editor.js), QR pairing (qr.js), .ink reader and writer (ink.js)
+sync-worker/web/            web companion served by the Worker: calendar with pins, day editor with the app's tools (editor.js; when it saves: saver.js), QR pairing (qr.js), .ink reader and writer (ink.js)
 ```
 
 `app/build.gradle.kts` adds the repo-root `assets/` directory as Android assets and compiles the Rust library in `buildRustLibrary`.
@@ -168,6 +168,7 @@ Release APK: `app/build/outputs/apk/release/app-release.apk`. It is signed when 
 - Images are WebP. Bundled artwork (stickers, washi tape, pins) ships as `.webp`. Every image that enters `files/media` is re-encoded to WebP on import (`PaperItemsStore.importPhotoAsWebp`, `webpCompressFormat()`). Never store the picked original or add a PNG/JPEG path for stored images. The PNG and JPEG choices in **Export selection** / **Export diary** are Gallery export formats only.
 - Sync blobs are content-addressed by sha256. The worker passes it to R2 `put`, which rejects mismatched bytes, and the client checks the `X-Content-Sha256` header on download. `synced_at` is a cross-table monotonic counter assigned inside each write statement; keep the `/v1/changes` high-water read before the row queries.
 - Sync pushes each item on its own, so one failure never blocks the rest. A dirty open day (`setActiveOpenDate`) is still pushed. Pulling it goes through `OpenDayGuard`: only while its sheet is settled (no touch or save since it loaded, no dialog open, no stroke or background save in flight), checked on the main thread, which freezes the sheet around the write and then reloads it. Otherwise the pull waits until the sheet closes. Media over 100 MB (`MAX_UPLOAD_BYTES`, the Cloudflare body limit) stays on the device. `SyncMetaStore.forDir` is the only way to open the sync state, because every caller must share one lock and cache. `CloudflareSyncManager` runs syncs on a single-thread executor; never hold a lock the UI thread takes while a sync is running.
+- The web editor copies the pin list, ink swatches, and pen/brush/eraser/bank brush settings. `sync-worker/test/parity.test.ts` fails when they drift from `src/pins.rs`, `BrushBank.kt`, or `DiaryBrushes.kt`; update both sides together.
 - Pin ids, sticker ids, the ink magic number, and the items JSON keys are on-disk formats. Bump them only with a compatible reader.
 - `Cargo.lock` is committed. Gradle invokes cargo with `--locked`.
 - Do not commit `target/`, `app/build/`, `.gradle/`, `local.properties`, or `docs/screenshots/`.

@@ -2,6 +2,7 @@
 // tape, stickers, photos, video, audio, undo) on the same .ink and .items the tablet writes.
 // Page coordinates are the tablet's pixels (dp × density); the sheet shows them at scale k.
 import { argbCss, encodeInkFile, strokeTail, unitLengthOf } from "./ink.js";
+import { AuthError, ConflictError, createSaver } from "./saver.js";
 
 export const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -10,13 +11,7 @@ export const el = (tag, cls, text) => {
   return node;
 };
 
-export class AuthError extends Error {}
-export class ConflictError extends Error {
-  constructor(day) {
-    super("This page changed on another device.");
-    this.day = day;
-  }
-}
+export { AuthError, ConflictError };
 
 const PAPER_RULE = "#e0d7c6";
 const RULE_DP = 32;
@@ -404,97 +399,54 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     scheduleSave();
   }
 
-  let saveTimer = 0;
-  let saving = null;
-  let pending = false;
-  let stopped = false; // after a conflict or sign-out: this editor never saves again
   let disposed = false;
-  let failed = false;
-  let version = 0; // bumped by every change
-  let savedVersion = 0; // the version the server has
-  function halt() {
-    stopped = true;
-    pending = false;
-    clearTimeout(saveTimer);
-  }
+  const saver = createSaver({
+    write: writePage,
+    onStatus: (text) => { status.textContent = text; },
+    onAuth: () => onAuth(),
+    onConflict: (row) => onConflict(row),
+  });
+  const scheduleSave = () => saver.changed();
 
-  function scheduleSave() {
-    version++;
-    clearTimeout(saveTimer);
-    status.textContent = "Unsaved changes";
-    saveTimer = setTimeout(save, 800);
-  }
-
-  async function save() {
-    if (stopped) return;
-    if (saving) {
-      pending = true;
-      return saving;
-    }
-    saving = (async () => {
-      const snapVersion = version;
-      if (snapVersion === savedVersion) return;
-      failed = false;
-      status.textContent = "Saving…";
-      try {
-        const snapshot = state;
-        const empty = !snapshot.strokes.length && !snapshot.items.length;
-        let ink = uploaded.ink;
-        if (!empty && snapshot.strokes !== uploaded.strokes) {
-          if (snapshot.strokes.length) {
-            const bytes = await encodeInkFile(snapshot.strokes);
-            const sha = await sha256Hex(bytes);
-            const res = await fetch(`/v1/days/${date}/ink?sha256=${sha}`, { method: "PUT", credentials: "same-origin", body: bytes });
-            await check(res);
-            ink = { inkR2Key: (await res.json()).r2Key, inkSha256: sha, inkBytes: bytes.length };
-          } else {
-            ink = { inkR2Key: null, inkSha256: null, inkBytes: 0 };
-          }
-        }
-        const itemsJson = snapshot.items.length ? JSON.stringify(snapshot.items) : null;
-        if (empty && (!base || base.deleted)) {
-          savedVersion = snapVersion;
-          status.textContent = "";
-          return;
-        }
-        const res = await fetch(`/v1/days/${date}`, {
-          method: "PUT",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(empty
-            ? { updatedAt: Math.max(Date.now(), (base?.updatedAt ?? 0) + 1), deleted: true, baseUpdatedAt: base?.updatedAt ?? null }
-            : {
-              updatedAt: Math.max(Date.now(), (base?.updatedAt ?? 0) + 1),
-              ...ink,
-              itemsJson,
-              itemsSha256: itemsJson ? await sha256Hex(itemsJson) : null,
-              baseUpdatedAt: base?.updatedAt ?? null,
-            }),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (res.status === 409) throw new ConflictError(body.day);
-        await check(res, body);
-        base = body.day;
-        uploaded = { strokes: snapshot.strokes, ink: empty ? { inkR2Key: null, inkSha256: null, inkBytes: 0 } : ink };
-        savedVersion = snapVersion;
-        onSaved(base);
-        status.textContent = savedVersion === version ? "Saved" : "Unsaved changes";
-      } catch (error) {
-        if (error instanceof AuthError || error instanceof ConflictError) {
-          halt();
-          return error instanceof AuthError ? onAuth() : onConflict(error.day);
-        }
-        failed = true;
-        status.textContent = `Not saved: ${error.message}`;
-      } finally {
-        // After a failure the next change (or flush) tries again; chaining here could loop forever offline.
-        const again = pending && !stopped && !failed;
-        saving = null;
-        pending = false;
-        if (again) save();
+  /** Sends the page as it is now: its ink when the strokes changed, then the day row. */
+  async function writePage() {
+    const snapshot = state;
+    const empty = !snapshot.strokes.length && !snapshot.items.length;
+    if (empty && (!base || base.deleted)) return; // nothing on the server, nothing here
+    let ink = uploaded.ink;
+    if (!empty && snapshot.strokes !== uploaded.strokes) {
+      if (snapshot.strokes.length) {
+        const bytes = await encodeInkFile(snapshot.strokes);
+        const sha = await sha256Hex(bytes);
+        const res = await fetch(`/v1/days/${date}/ink?sha256=${sha}`, { method: "PUT", credentials: "same-origin", body: bytes });
+        await check(res);
+        ink = { inkR2Key: (await res.json()).r2Key, inkSha256: sha, inkBytes: bytes.length };
+      } else {
+        ink = { inkR2Key: null, inkSha256: null, inkBytes: 0 };
       }
-    })();
-    return saving;
+    }
+    const itemsJson = snapshot.items.length ? JSON.stringify(snapshot.items) : null;
+    const updatedAt = Math.max(Date.now(), (base?.updatedAt ?? 0) + 1);
+    const res = await fetch(`/v1/days/${date}`, {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(empty
+        ? { updatedAt, deleted: true, baseUpdatedAt: base?.updatedAt ?? null }
+        : {
+          updatedAt,
+          ...ink,
+          itemsJson,
+          itemsSha256: itemsJson ? await sha256Hex(itemsJson) : null,
+          baseUpdatedAt: base?.updatedAt ?? null,
+        }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 409) throw new ConflictError(body.day);
+    await check(res, body);
+    base = body.day;
+    uploaded = { strokes: snapshot.strokes, ink: empty ? { inkR2Key: null, inkSha256: null, inkBytes: 0 } : ink };
+    onSaved(base);
   }
 
   async function check(res, body) {
@@ -1350,12 +1302,12 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     status.textContent = `Adding ${file.name}…`;
     try {
       const item = await importMedia(file, fileKind);
-      if (disposed || stopped) return; // left the page while it uploaded
+      if (disposed || saver.stopped) return dropUpload(item.ref); // left the page while it uploaded
       addItem(item);
     } catch (error) {
-      if (disposed || stopped) return;
+      if (disposed || saver.stopped) return;
       if (error instanceof AuthError) {
-        halt();
+        saver.halt();
         return onAuth();
       }
       status.textContent = `Could not add ${file.name}: ${error.message}`;
@@ -1415,8 +1367,20 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       body: bytes,
     });
     await check(res);
+    uploads.add(filename);
     status.textContent = "";
     return { id, kind, ref: filename, label, durationMs, width, height, rotation: 0, score: 0 };
+  }
+
+  // Files this editor uploaded. One the page no longer uses when it closes (undone, or the upload
+  // finished after leaving) is deleted, so it does not stay in storage with nothing pointing at it.
+  const uploads = new Set();
+  function dropUpload(filename) {
+    uploads.delete(filename);
+    return fetch(`/v1/media/${date}/${encodeURIComponent(filename)}?updatedAt=${Date.now()}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    }).catch(() => null); // best effort: a leftover file only costs storage
   }
 
   // ---- Keyboard ----
@@ -1448,7 +1412,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
   window.addEventListener("resize", onResize);
   // Closing the tab skips flush(): ask first while a change is not saved yet.
   const onUnload = (e) => {
-    if (!stopped && savedVersion < version) e.preventDefault();
+    if (!saver.stopped && saver.dirty) e.preventDefault();
   };
   window.addEventListener("beforeunload", onUnload);
 
@@ -1460,14 +1424,13 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     /** Saves every change now; call before leaving the page. */
     async flush() {
       finishText?.(true);
-      clearTimeout(saveTimer);
-      while (!stopped && savedVersion < version) {
-        await (saving ?? save()); // an in-flight save first, then one with every later change
-        if (failed) break;
-      }
+      await saver.flush();
+      if (saver.stopped || saver.dirty) return; // the server may still point at them
+      const used = new Set(state.items.map((it) => it.ref));
+      await Promise.all([...uploads].filter((name) => !used.has(name)).map(dropUpload));
     },
     /** Never saves again (signed out). */
-    stop: halt,
+    stop: saver.halt,
     dispose() {
       finishText?.(true); // the box is still on the page, so its size can be measured
       disposed = true;
