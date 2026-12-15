@@ -4,21 +4,30 @@
 import { qrSvg } from "./qr.js";
 import { decodeInkFile } from "./ink.js";
 import { AuthError, el, openDayEditor } from "./editor.js";
+import { SECTIONS, parseSettings } from "./settings.js";
+import { brushRule, hasCompletedHanzi, inkGrid, inkRing, yearPost } from "./calendar.js";
 
 const main = document.getElementById("main");
 const titleEl = document.getElementById("title");
 const logoutBtn = document.getElementById("logout");
+const todayBtn = document.getElementById("today");
+const settingsLink = document.getElementById("settings");
 const PIN_FILES = [null, "star", "heart", "flower", "sun", "important", "cat", "dog", "slime", "dragon", "sunrise", "rain", "mist", "cloud"];
 
 let days = null; // Map date -> day DTO, deleted rows included (their updatedAt is the write base)
 let pins = new Map(); // date -> pin code
+let settings = parseSettings(null); // the tablet's, as last synced
 let cursor = 0; // /v1/changes high-water mark of what days and pins hold
 let pairRun = 0;
 let routeRun = 0; // a newer route() makes an older one stop after its next await
 let catalogs = null;
 
 
+let stopGrids = null; // stops the open calendar's grid observers
+
 function show(...nodes) {
+  stopGrids?.();
+  stopGrids = null;
   main.replaceChildren(...nodes);
 }
 
@@ -50,6 +59,8 @@ async function pair() {
   open?.dispose();
   days = null;
   logoutBtn.hidden = true;
+  todayBtn.hidden = true;
+  settingsLink.hidden = true;
   titleEl.textContent = "";
   const res = await post("/web/pair");
   if (!res.ok) {
@@ -108,6 +119,7 @@ function apply(changes) {
     if (!p.deleted && p.pinCode) pins.set(p.date, p.pinCode);
     else pins.delete(p.date);
   }
+  if (changes.settings) settings = parseSettings(changes.settings.payload);
   cursor = changes.cursor;
 }
 
@@ -166,46 +178,132 @@ function pinPicker(date) {
   dialog.showModal();
 }
 
+/** The months from a year before today (or the first entry) to a year after (or the last one). */
+function monthRange(today, dates) {
+  const [ty, tm] = today.split("-").map(Number);
+  const key = (y, m) => y * 12 + m - 1;
+  let first = key(ty, tm) - 12, last = key(ty, tm) + 12;
+  for (const d of dates) {
+    const k = key(Number(d.slice(0, 4)), Number(d.slice(5, 7)));
+    first = Math.min(first, k);
+    last = Math.max(last, k);
+  }
+  const months = [];
+  for (let k = first; k <= last; k++) months.push([Math.floor(k / 12), (k % 12) + 1]);
+  return months;
+}
+
+function monthBox(y, m, today, hanzi) {
+  const ym = `${y}-${String(m).padStart(2, "0")}`;
+  const box = el("section", "month");
+  box.id = `m${ym}`;
+  const head = el("div", "month-head");
+  head.append(el("h2", "month-name", new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: "long" })));
+  head.insertAdjacentHTML("beforeend", yearPost(y) + brushRule());
+  const dows = el("div", "dows");
+  for (const dow of ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) dows.append(el("span", null, dow));
+  const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7; // Monday first
+  const count = new Date(y, m, 0).getDate();
+  const weeks = Math.ceil((lead + count) / 7);
+  const grid = el("div", "grid");
+  grid.style.setProperty("--weeks", weeks);
+  grid.dataset.weeks = weeks;
+  for (let i = 0; i < lead; i++) grid.append(el("span"));
+  for (let d = 1; d <= count; d++) {
+    const date = `${ym}-${String(d).padStart(2, "0")}`;
+    const cell = el("a", "day");
+    cell.href = `#${date}`;
+    const num = el("span", "num", String(d));
+    if (date === today) {
+      cell.classList.add("today");
+      num.insertAdjacentHTML("afterbegin", inkRing());
+    }
+    if (hasEntry(date)) num.append(el("span", "dot"));
+    cell.append(num);
+    const pin = pins.has(date) && pinImg(pins.get(date));
+    if (pin) cell.append(pin);
+    if (hanzi.has(date)) {
+      const badge = el("img", "hanzi");
+      badge.src = "/art/stickers/hanzi_done.webp";
+      badge.alt = "Hanzi practiced";
+      cell.append(badge);
+    }
+    // As a long-press does in the app: pick or clear the day's pin.
+    cell.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      pinPicker(date);
+    });
+    grid.append(cell);
+  }
+  box.append(head, dows, grid);
+  return box;
+}
+
 function showCalendar() {
   titleEl.textContent = "";
+  todayBtn.hidden = false;
   const today = isoDate(new Date());
   const entries = [...days.keys()].filter(hasEntry);
-  // Today's month is always there, so there is somewhere to start typing.
-  const months = new Set([today, ...entries, ...pins.keys()].map((d) => d.slice(0, 7)));
+  const hanzi = new Set(entries.filter((d) => hasCompletedHanzi(days.get(d).itemsJson)));
   const wrap = el("div", "months");
-  let current = null;
-  for (const ym of [...months].sort()) {
-    const [y, m] = ym.split("-").map(Number);
-    const box = el("section", "month");
-    if (ym === today.slice(0, 7)) current = box;
-    const title = el("h2", null, new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: "long" }));
-    title.append(el("small", null, String(y)));
-    box.append(title);
-    const grid = el("div", "grid");
-    for (const dow of ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]) grid.append(el("span", "dow", dow));
-    const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7; // Monday first
-    for (let i = 0; i < lead; i++) grid.append(el("span"));
-    const count = new Date(y, m, 0).getDate();
-    for (let d = 1; d <= count; d++) {
-      const date = `${ym}-${String(d).padStart(2, "0")}`;
-      const cell = el("a", "day", String(d));
-      cell.href = `#${date}`;
-      if (hasEntry(date)) cell.classList.add("has");
-      if (date === today) cell.classList.add("today");
-      const pin = pins.has(date) && pinImg(pins.get(date));
-      if (pin) cell.append(pin);
-      // As a long-press does in the app: pick or clear the day's pin.
-      cell.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        pinPicker(date);
-      });
-      grid.append(cell);
-    }
-    box.append(grid);
-    wrap.append(box);
-  }
+  for (const [y, m] of monthRange(today, [...entries, ...pins.keys()])) wrap.append(monthBox(y, m, today, hanzi));
   show(wrap);
-  current?.scrollIntoView({ block: "start" }); // older months above, as in the app
+  // An old pin can mean hundreds of months: draw a month's ink grid, at its real size, only near the screen.
+  const near = new Set();
+  const draw = (grid) => grid.insertAdjacentHTML("beforeend", inkGrid(grid.clientWidth, grid.clientHeight, Number(grid.dataset.weeks)));
+  const seen = new IntersectionObserver((changes) => {
+    for (const { target, isIntersecting } of changes) {
+      if (!isIntersecting) near.delete(target);
+      else if (!near.has(target)) {
+        near.add(target);
+        if (!target.querySelector(":scope > .ink-grid")) draw(target);
+      }
+    }
+  }, { rootMargin: "100% 0px" });
+  const resized = new ResizeObserver((changes) => {
+    for (const { target } of changes) {
+      target.querySelector(":scope > .ink-grid")?.remove();
+      if (near.has(target)) draw(target);
+    }
+  });
+  for (const grid of wrap.querySelectorAll(".grid")) {
+    seen.observe(grid);
+    resized.observe(grid);
+  }
+  stopGrids = () => {
+    seen.disconnect();
+    resized.disconnect();
+  };
+  scrollToToday();
+}
+
+// As the app opens: today's month in the middle of the screen, older months above.
+const scrollToToday = () => document.getElementById(`m${isoDate(new Date()).slice(0, 7)}`)?.scrollIntoView({ block: "center" });
+
+// ---- Settings (read-only: they are changed on the tablet) ------------------------------------
+
+function showSettings() {
+  titleEl.textContent = "Settings";
+  todayBtn.hidden = true;
+  const page = el("div", "settings");
+  page.append(el("p", "muted", "These are the tablet's settings, as it last synced them. Change them on the tablet."));
+  for (const section of SECTIONS) {
+    const box = el("section");
+    box.append(el("h2", null, section.title), el("p", "muted", section.note));
+    const rows = section.toggles
+      ? section.toggles.map(([key, label, note]) => [label, note, settings[key], settings[key] ? "On" : "Off"])
+      : section.options.map(([value, label, note]) => [label, note, settings[section.key] === value, settings[section.key] === value ? "✓" : ""]);
+    for (const [label, note, on, mark] of rows) {
+      const row = el("div", `setting${on ? " on" : ""}`);
+      const text = el("div");
+      text.append(el("strong", null, label), el("small", null, note));
+      row.append(text, el("span", "mark", mark));
+      box.append(row);
+    }
+    page.append(box);
+  }
+  show(page);
+  window.scrollTo(0, 0);
 }
 
 // ---- Day page ------------------------------------------------------------------------------
@@ -231,6 +329,7 @@ async function loadCatalogs() {
 let editor = null; // the open day's editor
 
 async function showDay(date, run) {
+  todayBtn.hidden = true;
   titleEl.textContent = new Date(`${date}T00:00`).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   show(el("p", "muted", "Loading…"));
   const density = Number(localStorage.getItem("density")) || 2;
@@ -248,6 +347,7 @@ async function showDay(date, run) {
     strokes,
     cat,
     density,
+    plugins: { song: settings.plugin_song, washi: settings.plugin_washi_tape },
     onSaved: (row) => days.set(date, row),
     onAuth: pair,
     onConflict(row) {
@@ -305,7 +405,9 @@ async function route() {
     if (run !== routeRun) return;
     logoutBtn.hidden = false;
     const date = location.hash.slice(1);
+    settingsLink.hidden = false;
     if (/^\d{4}-\d{2}-\d{2}$/.test(date)) await showDay(date, run);
+    else if (date === "settings") showSettings();
     else showCalendar();
   } catch (error) {
     if (run !== routeRun) return;
@@ -321,5 +423,6 @@ logoutBtn.addEventListener("click", async () => {
   localStorage.removeItem("density");
   pair();
 });
+todayBtn.addEventListener("click", scrollToToday);
 window.addEventListener("hashchange", route);
 route();

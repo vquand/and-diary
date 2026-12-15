@@ -3,6 +3,7 @@
 // Page coordinates are the tablet's pixels (dp × density); the sheet shows them at scale k.
 import { argbCss, encodeInkFile, strokeTail, unitLengthOf } from "./ink.js";
 import { AuthError, ConflictError, createSaver } from "./saver.js";
+import { cleanLyrics, hanCount, searchSongs, songDocument, songLabel } from "./song.js";
 
 export const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -268,8 +269,9 @@ async function sha256Hex(data) {
  * Opens a day for editing in [host]. [day] is the server row (or null), [strokes] its decoded
  * ink. [onSaved] gets each new server row; [onConflict] runs when another device changed the page.
  */
-export function openDayEditor({ host, date, day, strokes, cat, density, onSaved, onConflict, onAuth }) {
+export function openDayEditor({ host, date, day, strokes, cat, density, plugins, onSaved, onConflict, onAuth }) {
   const prefs = loadPrefs();
+  if (prefs.tool === "washi" && !plugins.washi) prefs.tool = "pen"; // the plugin was turned off on the tablet
   const savePrefs = () => localStorage.setItem("webTools", JSON.stringify(prefs));
   const dp = (v) => v * density;
   const savedUnit = Number(localStorage.getItem("unitCm"));
@@ -477,6 +479,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     ["text", "Text", "Type on the page (T)"],
     ["washi", "Washi", "Washi tape: drag to lay a strip (W)"],
   ]) {
+    if (id === "washi" && !plugins.washi) continue; // a plugin, shown as the tablet's Settings has it
     toolButtons[id] = button(label, title, () => setTool(id));
     toolbar.append(toolButtons[id]);
   }
@@ -490,6 +493,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     button("Photo", "Add a photo", () => pick("photo", "image/*")),
     button("Video", "Add a video", () => pick("video", "video/*")),
     button("Audio", "Add an audio clip", () => pick("audio", "audio/*")),
+    ...(plugins.song ? [button("Song", "Find a Chinese song to write on the tablet", () => openSongSearch())] : []),
     fileInput,
     sep(),
   );
@@ -1375,8 +1379,13 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
         height = dp(58);
       }
     }
+    const filename = await upload(`${id}.${ext}`, blob);
+    return { id, kind, ref: filename, label, durationMs, width, height, rotation: 0, score: 0 };
+  }
+
+  /** Puts one file in the day's media folder; resolves to its name. */
+  async function upload(filename, blob) {
     if (blob.size > MAX_UPLOAD) throw new Error("it is over 100 MB, the most a Worker accepts");
-    const filename = `${id}.${ext}`;
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const sha = await sha256Hex(bytes);
     const res = await fetch(`/v1/media/${date}/${encodeURIComponent(filename)}?updatedAt=${Date.now()}&sha256=${sha}`, {
@@ -1388,7 +1397,108 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
     await check(res);
     uploads.add(filename);
     status.textContent = "";
-    return { id, kind, ref: filename, label, durationMs, width, height, rotation: 0, score: 0 };
+    return filename;
+  }
+
+  // ---- Song plugin: pick the lyrics here, write them on the tablet ----
+
+  function openSongSearch() {
+    const dialog = el("dialog", "song-dialog");
+    const form = el("form", "song-search");
+    const input = el("input");
+    input.type = "search";
+    input.placeholder = "Song title or artist";
+    input.required = true;
+    const go = el("button", null, "Search");
+    form.append(input, go);
+    const note = el("p", "muted", "Only what you type is sent: to lrclib.net, then to NetEase Cloud Music if it has nothing.");
+    const results = el("div", "song-results");
+    let seq = 0;
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const query = input.value.trim();
+      if (!query) return; // as the app: spaces alone search nothing
+      const mine = ++seq;
+      note.textContent = "Searching…";
+      results.replaceChildren();
+      let found;
+      try {
+        found = await searchSongs(query, () => {
+          if (mine === seq) note.textContent = "Nothing on LRCLIB. Searching NetEase…";
+        });
+      } catch {
+        if (mine === seq) note.textContent = "Could not reach lrclib.net. Try again.";
+        return;
+      }
+      if (mine !== seq || !dialog.open) return;
+      const { hits } = found;
+      note.textContent = !hits.length ? "No song with Chinese lyrics found."
+        : `${hits.length} songs with Chinese lyrics${found.netease ? " from NetEase" : ""}`;
+      for (const hit of hits) {
+        const row = el("button", "song-hit");
+        row.type = "button";
+        row.append(el("strong", null, songLabel(hit)), el("small", null, hit.lines.slice(0, 2).join("  /  ")));
+        row.addEventListener("click", () => {
+          dialog.close();
+          addSong(hit);
+        });
+        results.append(row);
+      }
+    });
+    // A song neither source has (NetEase does not answer a Worker abroad): its lyrics from anywhere.
+    const paste = el("details", "song-paste");
+    paste.append(el("summary", null, "Paste lyrics instead"));
+    const pasteForm = el("form");
+    const field = (tag, placeholder) => {
+      const f = el(tag);
+      f.placeholder = placeholder;
+      pasteForm.append(f);
+      return f;
+    };
+    const title = field("input", "Title");
+    title.required = true;
+    const artist = field("input", "Artist (optional)");
+    const lyrics = field("textarea", "Lyrics: one line per row; timestamps and credits are dropped");
+    lyrics.rows = 8;
+    const pasteNote = el("p", "muted");
+    pasteForm.append(el("button", null, "Add song"), pasteNote);
+    pasteForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const lines = cleanLyrics(lyrics.value);
+      if (!title.value.trim()) return;
+      if (!lines.length) {
+        pasteNote.textContent = "No line with Chinese characters to write.";
+        return;
+      }
+      dialog.close();
+      addSong({ id: 0, title: title.value.trim(), artist: artist.value.trim(), lines, source: "manual" });
+    });
+    paste.append(pasteForm);
+    const close = button("Close", "Close", () => dialog.close());
+    dialog.append(form, note, results, paste, close);
+    showDialog(dialog);
+    input.focus();
+  }
+
+  /** PaperItemsStore.createSong: a fixed 72dp card, 210–280dp wide, counting the Han characters. */
+  async function addSong(hit) {
+    status.textContent = `Adding ${hit.title}…`;
+    try {
+      const doc = await songDocument(hit);
+      const id = crypto.randomUUID();
+      const blob = new Blob([JSON.stringify(doc)], { type: "application/json" });
+      const ref = await upload(`${id}.song.json`, blob);
+      if (disposed || saver.stopped) return dropUpload(ref); // left the page while it uploaded
+      const width = Math.max(dp(210), Math.min(pageW - dp(32), dp(280)));
+      addItem({ id, kind: "song", ref, label: songLabel(hit), durationMs: hanCount(doc.lines), width, height: dp(72), rotation: 0, score: 0 });
+    } catch (error) {
+      if (disposed || saver.stopped) return;
+      if (error instanceof AuthError) {
+        saver.halt();
+        return onAuth();
+      }
+      status.textContent = `Could not add ${hit.title}: ${error.message}`;
+    }
   }
 
   // Media files of this page: those it opened with and those uploaded here. One the page no longer
@@ -1423,7 +1533,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, onSaved,
       sel = null;
       renderOverlay();
     } else if (!mod && !e.altKey) {
-      const tool = { p: "pen", b: "brush", k: "bank", e: "eraser", s: "select", t: "text", w: "washi" }[e.key.toLowerCase()];
+      const tool = { p: "pen", b: "brush", k: "bank", e: "eraser", s: "select", t: "text", w: plugins.washi ? "washi" : null }[e.key.toLowerCase()];
       if (tool) setTool(tool);
     }
   };

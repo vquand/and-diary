@@ -365,6 +365,30 @@ describe("Diary Cloudflare SQLite sync worker", () => {
     assert.ok(second.pins[0].syncedAt > settings.syncedAt);
   });
 
+  it("proxies the NetEase lyrics search only for a signed-in caller, with the global fetch", async () => {
+    const { call, token } = createSqliteTestHarness();
+    const url = (q: string) => `https://sync.example/v1/lyrics/netease?q=${encodeURIComponent(q)}`;
+    assert.equal((await call(new Request(url("不渡")))).status, 401);
+    assert.equal((await call(new Request(url("  "), { headers: authHeaders(token) }))).status, 400);
+    assert.equal((await call(new Request(url("字".repeat(201)), { headers: authHeaders(token) }))).status, 400);
+    const asked: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = async (input: string | URL | Request) => {
+      const u = String(input);
+      asked.push(u);
+      if (u.includes("/search/get")) return Response.json({ code: 200, result: { songs: [{ id: 1, name: "不渡", artists: [{ name: "大川" }] }] } });
+      return Response.json({ lrc: { lyric: "[00:01.00]不渡" } });
+    };
+    try {
+      const res = await call(new Request(url("不渡"), { headers: authHeaders(token) }));
+      assert.equal(res.status, 200);
+      assert.deepEqual(((await res.json()) as { hits: unknown }).hits, [{ id: 1, title: "不渡", artist: "大川", lyric: "[00:01.00]不渡" }]);
+      assert.ok(asked.every((u) => u.startsWith("https://music.163.com/api/")));
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
   it("returns 400 for malformed percent-escapes", async () => {
     const { call, token } = createSqliteTestHarness();
     const res = await call(

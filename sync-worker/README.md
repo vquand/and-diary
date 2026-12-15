@@ -75,7 +75,7 @@ The browser gets an `HttpOnly` session cookie for 30 days. It can read every syn
 
 The ink is redrawn in the browser with round, pressure-scaled lines. It is close to the tablet's pen but not identical: brush textures and the calligraphy tip are not reproduced. The page fits the tablet's pixels to the window using the screen density that the app sends when it approves the browser.
 
-Deploying copies `../assets/stickers`, `../assets/washi`, and `../assets/fonts` into `web/art/` (gitignored) through the `build` command in `wrangler.jsonc`. If your `wrangler.jsonc` predates the web companion, copy the `assets` and `build` entries from `wrangler.example.jsonc`.
+Deploying copies `../assets/stickers`, `../assets/washi`, `../assets/fonts`, and `../assets/hanzi/convert.txt.gz` (the Song plugin converts lyrics to simplified with it) into `web/art/` (gitignored) through the `build` command in `wrangler.jsonc`. If your `wrangler.jsonc` predates the web companion, copy the `assets` and `build` entries from `wrangler.example.jsonc`.
 
 ## Limits
 
