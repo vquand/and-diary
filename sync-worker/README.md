@@ -88,3 +88,13 @@ Deploying copies `../assets/stickers`, `../assets/washi`, `../assets/fonts`, and
 ```sh
 npm test
 ```
+
+## Deploy on every push to main
+
+`.github/workflows/deploy-worker.yml` deploys the Worker when `main` changes `sync-worker/` or the art it copies. It runs the tests, writes `wrangler.jsonc` from `wrangler.example.jsonc`, applies D1 migrations, and runs `wrangler deploy`. Set these repository secrets once (GitHub → Settings → Secrets and variables → Actions):
+
+- `CLOUDFLARE_API_TOKEN`: a Cloudflare API token from the **Edit Cloudflare Workers** template, with **D1: Edit** added.
+- `CLOUDFLARE_ACCOUNT_ID`: from `npx wrangler whoami`.
+- `D1_DATABASE_ID` and `R2_BUCKET_NAME`: the values in your local `wrangler.jsonc`.
+
+The Worker's `SYNC_TOKEN` secret stays on Cloudflare; a deploy keeps it.
