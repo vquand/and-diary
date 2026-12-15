@@ -38,7 +38,14 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npx tsc --noEmit -p .
+      # Without a token the owner deploys from their computer (the pr-merged skill): skip, do not fail.
+      - name: Check Cloudflare token
+        id: token
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then echo "set=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::CLOUDFLARE_API_TOKEN is not set: tested, not deployed"; fi
       - name: Write wrangler.jsonc
+        if: steps.token.outputs.set == 'true'
         env:
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
           R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
@@ -49,4 +56,6 @@ jobs:
           sed -e "s|<YOUR_D1_DATABASE_ID>|$D1_DATABASE_ID|" -e "s|<YOUR_R2_BUCKET_NAME>|$R2_BUCKET_NAME|" wrangler.example.jsonc > wrangler.jsonc
           ! grep -q "<YOUR_" wrangler.jsonc
       - run: npx wrangler d1 migrations apply DB --remote
+        if: steps.token.outputs.set == 'true'
       - run: npx wrangler deploy
+        if: steps.token.outputs.set == 'true'

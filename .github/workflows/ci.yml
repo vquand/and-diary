@@ -19,6 +19,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
 
+  sync-worker:
+    name: Sync Worker tests and types
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sync-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sync-worker/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npx tsc --noEmit -p .
+
   android-build:
     name: Android build, tests, and lint
     runs-on: ubuntu-latest
