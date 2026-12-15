@@ -97,4 +97,4 @@ npm test
 - `CLOUDFLARE_ACCOUNT_ID`: from `npx wrangler whoami`.
 - `D1_DATABASE_ID` and `R2_BUCKET_NAME`: the values in your local `wrangler.jsonc`.
 
-The Worker's `SYNC_TOKEN` secret stays on Cloudflare; a deploy keeps it.
+The Worker's `SYNC_TOKEN` secret stays on Cloudflare; a deploy keeps it. Without `CLOUDFLARE_API_TOKEN` the workflow only tests, and the owner deploys from their computer (`.claude/skills/pr-merged`).
