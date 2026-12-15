@@ -1,3 +1,4 @@
+import { neteaseSearch } from "./netease.ts";
 import { timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
 import { handleWebOwner, handleWebPublic, hasWebSession } from "./web.ts";
 
@@ -70,6 +71,8 @@ export interface SyncRuntime {
   blobs: BlobStore;
   syncToken: string | undefined;
   now?: () => number;
+  /** Outbound fetch for the NetEase lyrics fallback; tests replace it. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -284,6 +287,17 @@ export async function handleSyncRequest(
 
   if (path.startsWith("/v1/web/")) {
     return handleWebOwner(request, runtime.db, now());
+  }
+
+  // The Song plugin's fallback source, asked by the browser when LRCLIB has no usable hit.
+  if (method === "GET" && path === "/v1/lyrics/netease") {
+    const query = (url.searchParams.get("q") ?? "").trim();
+    if (!query || query.length > 200) return jsonResponse({ error: "Invalid query" }, 400);
+    try {
+      return jsonResponse({ hits: await neteaseSearch(query, runtime.fetch) });
+    } catch {
+      return jsonResponse({ error: "NetEase could not be reached" }, 502);
+    }
   }
 
   if (method === "GET" && path === "/v1/health") {

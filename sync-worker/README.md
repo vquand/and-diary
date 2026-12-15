@@ -75,7 +75,7 @@ The browser gets an `HttpOnly` session cookie for 30 days. It can read every syn
 
 The ink is redrawn in the browser with round, pressure-scaled lines. It is close to the tablet's pen but not identical: brush textures and the calligraphy tip are not reproduced. The page fits the tablet's pixels to the window using the screen density that the app sends when it approves the browser.
 
-Deploying copies `../assets/stickers`, `../assets/washi`, and `../assets/fonts` into `web/art/` (gitignored) through the `build` command in `wrangler.jsonc`. If your `wrangler.jsonc` predates the web companion, copy the `assets` and `build` entries from `wrangler.example.jsonc`.
+Deploying copies `../assets/stickers`, `../assets/washi`, `../assets/fonts`, and `../assets/hanzi/convert.txt.gz` (the Song plugin converts lyrics to simplified with it) into `web/art/` (gitignored) through the `build` command in `wrangler.jsonc`. If your `wrangler.jsonc` predates the web companion, copy the `assets` and `build` entries from `wrangler.example.jsonc`.
 
 ## Limits
 
@@ -88,3 +88,13 @@ Deploying copies `../assets/stickers`, `../assets/washi`, and `../assets/fonts` 
 ```sh
 npm test
 ```
+
+## Deploy on every push to main
+
+`.github/workflows/deploy-worker.yml` deploys the Worker when `main` changes `sync-worker/` or the art it copies. It runs the tests, writes `wrangler.jsonc` from `wrangler.example.jsonc`, applies D1 migrations, and runs `wrangler deploy`. Set these repository secrets once (GitHub → Settings → Secrets and variables → Actions):
+
+- `CLOUDFLARE_API_TOKEN`: a Cloudflare API token from the **Edit Cloudflare Workers** template, with **D1: Edit** added.
+- `CLOUDFLARE_ACCOUNT_ID`: from `npx wrangler whoami`.
+- `D1_DATABASE_ID` and `R2_BUCKET_NAME`: the values in your local `wrangler.jsonc`.
+
+The Worker's `SYNC_TOKEN` secret stays on Cloudflare; a deploy keeps it.
