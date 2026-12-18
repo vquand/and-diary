@@ -59,6 +59,44 @@ internal enum class PaperItemKind(val wire: String) {
 }
 
 /**
+ * A song card's size lives in its height alone (no new items key): 72dp shows the title, a 64dp
+ * header plus one 32dp ruled line per lyric row shows lyrics, 4 rows (scrolled inside) or all.
+ * sync-worker/web/editor.js mirrors these numbers.
+ */
+internal object SongCardSize {
+    const val TITLE_DP = 72f
+
+    /** Under this a card shows only its title: halfway between the title (72dp) and one lyric row (96dp). */
+    const val TITLE_MAX_DP = 84f
+    const val HEADER_DP = 64f
+    const val ROW_DP = 32f
+    const val COMPACT_ROWS = 4
+
+    enum class Mode { TITLE, COMPACT, COMPLETE }
+
+    fun mode(heightPx: Float, density: Float): Mode = when {
+        heightPx < TITLE_MAX_DP * density -> Mode.TITLE
+        heightPx <= (HEADER_DP + ROW_DP * COMPACT_ROWS + 1f) * density -> Mode.COMPACT
+        else -> Mode.COMPLETE
+    }
+
+    /** Title, then 4 rows, then every row, then title again; a song of 4 rows or fewer skips the 4-row step. */
+    fun nextHeight(heightPx: Float, lineCount: Int, density: Float): Float {
+        val rows = lineCount.coerceAtLeast(1)
+        val next = when (mode(heightPx, density)) {
+            Mode.TITLE -> if (rows > COMPACT_ROWS) Mode.COMPACT else Mode.COMPLETE
+            Mode.COMPACT -> if (rows > COMPACT_ROWS) Mode.COMPLETE else Mode.TITLE
+            Mode.COMPLETE -> Mode.TITLE
+        }
+        return when (next) {
+            Mode.TITLE -> TITLE_DP * density
+            Mode.COMPACT -> (HEADER_DP + ROW_DP * COMPACT_ROWS) * density
+            Mode.COMPLETE -> (HEADER_DP + ROW_DP * rows) * density
+        }
+    }
+}
+
+/**
  * A `text` item's style, kept in its otherwise unused `ref` as `font|sizeDp|AARRGGBB`
  * (sync-worker/web/app.js writes it). An empty or unknown part falls back to the default.
  */

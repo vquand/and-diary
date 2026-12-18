@@ -1363,7 +1363,15 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
         var endY: Float,
         var dragged: Boolean = false,
     )
-    private data class Scrolling(val pointerId: Int, val downX: Float, val downY: Float, val startOffset: Float)
+    /** [songId] set: the finger scrolls that 4-row song card's lyrics, not the page. */
+    private data class Scrolling(
+        val pointerId: Int,
+        val downX: Float,
+        val downY: Float,
+        val startOffset: Float,
+        val songId: String? = null,
+        val songStart: Float = 0f,
+    )
     private data class PageGesture(
         val pointer1Id: Int,
         val pointer2Id: Int,
@@ -3062,10 +3070,18 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             mapBuf[1] = scroll.downY - moveY
                             updatePageMatrix()
                             pageInverse.mapVectors(mapBuf)
-                            // A two-finger pan can leave the offset outside the bounds; never jump back in one frame.
-                            offset = (scroll.startOffset + mapBuf[1])
-                                .coerceIn(minOf(minOffset(), scroll.startOffset), maxOf(maxOffset(), scroll.startOffset))
-                            keepPageOnScreen()
+                            val song = scroll.songId?.let { id -> items.firstOrNull { it.id == id } }
+                            if (song != null) {
+                                // Along the card's own axis, so a rotated card scrolls with the finger.
+                                val (_, cardDy) = LassoGeometry.rotatePoint(mapBuf[0], mapBuf[1], 0f, 0f, -song.rotation)
+                                itemRenderer.songScroll[song.id] = (scroll.songStart + cardDy)
+                                    .coerceIn(0f, itemRenderer.songMaxScroll(song, itemsStore))
+                            } else {
+                                // A two-finger pan can leave the offset outside the bounds; never jump back in one frame.
+                                offset = (scroll.startOffset + mapBuf[1])
+                                    .coerceIn(minOf(minOffset(), scroll.startOffset), maxOf(maxOffset(), scroll.startOffset))
+                                keepPageOnScreen()
+                            }
                             invalidate()
                         }
                     }
@@ -3536,6 +3552,27 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             return Stroke(newBrush, batch.toImmutable())
         }
 
+        /** Title, 4 lyric rows, every row: the card snaps to the ruled lines so each row sits on one. */
+        private fun cycleSongSize(item: PaperItem) {
+            val lines = itemRenderer.songLinesFor(item, itemsStore)
+            if (lines.isEmpty()) return // its file has not arrived yet
+            val rule = 32f * density
+            val height = SongCardSize.nextHeight(item.height, lines.size, density)
+            // Rows of a rotated card cannot sit on the rules, so it keeps its place.
+            val y = if (item.rotation != 0f) item.y else (Math.round(item.y / rule) * rule).coerceAtLeast(0f)
+            // A rotated card grows about its new centre: shift it back if a corner would leave the sheet's
+            // sides or top (the sheet grows downward on its own).
+            val b = LassoGeometry.rotatedRectBounds(item.x, y, item.width, height, item.rotation)
+            val shiftX = LassoGeometry.computeGroupClampShift(b[0], b[1], b[2], b[3], pageWidth(), maxOf(sheetHeight, b[3])).first
+            val resized = item.copy(x = item.x + shiftX, y = y + maxOf(0f, -b[1]), height = height)
+            val previous = HistorySnapshot(strokes, items)
+            if (commitChange(previous, strokes, items.map { if (it.id == item.id) resized else it })) {
+                itemRenderer.songScroll.remove(item.id)
+                recomputeSelectionBounds()
+            }
+            invalidate()
+        }
+
         private fun deleteCurrentSelection() {
             if (!hasSelection) return
             confirmingDelete = false
@@ -3631,6 +3668,8 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 }
                 val distEdit = if (single.kind == PaperItemKind.CONTOUR) {
                     hypot((localX - left).toDouble(), (localY - top).toDouble()).toFloat()
+                } else if (single.kind == PaperItemKind.SONG) {
+                    hypot((localX - left).toDouble(), (localY - LassoGeometry.songSizeIconCenterY(top, density)).toDouble()).toFloat()
                 } else {
                     Float.POSITIVE_INFINITY
                 }
@@ -3647,7 +3686,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                 }
 
                 if (distEdit <= handleHitR && distEdit <= distResize) {
-                    openContourEditor(single)
+                    if (single.kind == PaperItemKind.SONG) cycleSongSize(single) else openContourEditor(single)
                     return true
                 }
 
@@ -3706,13 +3745,7 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
 
             // Hit-test items top-most first (accounting for rotation)
-            val hit = items.lastOrNull { item ->
-                val cx = item.x + item.width / 2f
-                val cy = item.y + item.height / 2f
-                val (lx, ly) = LassoGeometry.rotatePoint(paperX, paperY, cx, cy, -item.rotation)
-                lx >= item.x && lx <= item.x + item.width &&
-                    ly >= item.y && ly <= item.y + item.height
-            }
+            val hit = topItemAt(paperX, paperY)
             if (hit != null) {
                 selectedItemIds = setOf(hit.id)
                 selectedStrokeIndices = emptySet()
@@ -3726,6 +3759,12 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             }
 
             return false
+        }
+
+        /** The top-most item under a paper point, rotation included. */
+        private fun topItemAt(paperX: Float, paperY: Float): PaperItem? = items.lastOrNull { item ->
+            val (lx, ly) = LassoGeometry.rotatePoint(paperX, paperY, item.x + item.width / 2f, item.y + item.height / 2f, -item.rotation)
+            lx >= item.x && lx <= item.x + item.width && ly >= item.y && ly <= item.y + item.height
         }
 
         private fun findPlayableHit(paperX: Float, paperY: Float): PaperItem? =
@@ -3846,14 +3885,21 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
 
         private fun startScrolling(pointerId: Int, downX: Float, downY: Float, event: MotionEvent) {
             stopFling()
-            scrolling = Scrolling(pointerId, downX, downY, offset)
+            val (paperX, paperY) = toPaper(downX, downY)
+            val song = topItemAt(paperX, paperY)?.takeIf {
+                it.kind == PaperItemKind.SONG && SongCardSize.mode(it.height, density) == SongCardSize.Mode.COMPACT &&
+                    itemRenderer.songMaxScroll(it, itemsStore) > 0f
+            }
+            scrolling = Scrolling(pointerId, downX, downY, offset, song?.id, song?.let { itemRenderer.songScroll[it.id] } ?: 0f)
             lastScrollMoveEventTimeMs = event.eventTime
             recycleVelocityTracker()
             velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
         }
 
         private fun finishScrollingWithFling(event: MotionEvent, pointerId: Int) {
+            val inSong = scrolling?.songId != null
             scrolling = null
+            if (inSong) recycleVelocityTracker()
             val tracker = velocityTracker
             velocityTracker = null
             if (tracker == null) return

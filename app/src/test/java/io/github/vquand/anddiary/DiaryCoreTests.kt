@@ -2164,4 +2164,30 @@ class DiaryCoreTests {
         dwell.settle { _, _, t, _ -> ring.add(t) }
         assertTrue(ring.isEmpty())
     }
+
+    @Test
+    fun songCardSizeCyclesTitleCompactComplete() {
+        val d = 2f
+        val title = SongCardSize.TITLE_DP * d
+        val compact = SongCardSize.nextHeight(title, 10, d)
+        assertEquals((64f + 4 * 32f) * d, compact, 0f)
+        assertEquals(SongCardSize.Mode.COMPACT, SongCardSize.mode(compact, d))
+        val complete = SongCardSize.nextHeight(compact, 10, d)
+        assertEquals((64f + 10 * 32f) * d, complete, 0f)
+        assertEquals(SongCardSize.Mode.COMPLETE, SongCardSize.mode(complete, d))
+        assertEquals(title, SongCardSize.nextHeight(complete, 10, d), 0f)
+        // Four rows or fewer: the 4-row step is the whole song, so it goes title, all rows, title.
+        val short = SongCardSize.nextHeight(title, 3, d)
+        assertEquals((64f + 3 * 32f) * d, short, 0f)
+        assertEquals(title, SongCardSize.nextHeight(short, 3, d), 0f)
+        // One row (96dp) must read as expanded, or the card sticks at 96dp.
+        val one = SongCardSize.nextHeight(title, 1, d)
+        assertEquals((64f + 32f) * d, one, 0f)
+        assertEquals(SongCardSize.Mode.COMPACT, SongCardSize.mode(one, d))
+        assertEquals(title, SongCardSize.nextHeight(one, 1, d), 0f)
+        // Exactly four rows: title, all four, title.
+        val four = SongCardSize.nextHeight(title, 4, d)
+        assertEquals((64f + 4 * 32f) * d, four, 0f)
+        assertEquals(title, SongCardSize.nextHeight(four, 4, d), 0f)
+    }
 }

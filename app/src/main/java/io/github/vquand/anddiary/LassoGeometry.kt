@@ -485,6 +485,9 @@ internal object LassoGeometry {
 
     fun deleteIconCenterX(boxRight: Float, density: Float): Float = boxRight - 30f * density
 
+    /** A song card's size handle sits on the left edge, beside its title, away from copy and delete. */
+    fun songSizeIconCenterY(boxTop: Float, density: Float): Float = boxTop + 36f * density
+
     /** Copy sits on the top-left corner (right of the contour gear), never closer than 30dp to the delete icon or gear. */
     fun copyIconCenterX(boxLeft: Float, boxRight: Float, besideEdit: Boolean, density: Float): Float {
         val x = minOf(boxLeft + if (besideEdit) 30f * density else 0f, deleteIconCenterX(boxRight, density) - 30f * density)

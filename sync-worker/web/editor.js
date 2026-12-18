@@ -39,6 +39,8 @@ const OPACITY = Object.fromEntries(BANK.filter((b) => b.opacity).map((b) => [b.k
 const MEDIA_KINDS = new Set(["photo", "video", "audio", "contour", "song"]);
 // PaperItemKind.isFixedSize: these move and rotate but keep their size.
 const FIXED_SIZE = new Set(["audio", "song", "text"]);
+// SongCardSize.kt: a song card's size is its height, in dp: title only, a header and one ruled row per lyric line.
+const SONG_CARD = { title: 72, titleMax: 84, header: 64, row: 32, compactRows: 4 };
 
 // ---- Typed text: `ref` is `font|sizeDp|AARRGGBB`, read by the app's TextStyle ----------------
 
@@ -109,6 +111,58 @@ function drawStroke(ctx, s) {
   ctx.globalAlpha = 1;
 }
 
+/** "title", "compact" (4 rows, scrolled inside) or "complete" (every row), from the card's height. */
+function songMode(height, density) {
+  if (height < SONG_CARD.titleMax * density) return "title";
+  return height <= (SONG_CARD.header + SONG_CARD.row * SONG_CARD.compactRows + 1) * density ? "compact" : "complete";
+}
+
+/** SongCardSize.nextHeight: title, 4 rows, every row, title; 4 rows or fewer skip the 4-row step. */
+function songNextHeight(height, lineCount, density) {
+  const rows = Math.max(1, lineCount);
+  const many = rows > SONG_CARD.compactRows;
+  const next = { title: many ? "compact" : "complete", compact: many ? "complete" : "title", complete: "title" }[songMode(height, density)];
+  const dpRows = { title: 0, compact: SONG_CARD.compactRows, complete: rows }[next];
+  return (next === "title" ? SONG_CARD.title : SONG_CARD.header + SONG_CARD.row * dpRows) * density;
+}
+
+const songLines = new Map(); // ref -> Promise<string[]>; each save writes a new ref
+const songScroll = new Map(); // item id -> scroll in page px, not saved
+function songLinesOf(date, ref) {
+  if (!songLines.has(ref)) {
+    const p = fetch(mediaUrl(date, ref), { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : { lines: [] }))
+      .then((doc) => (Array.isArray(doc.lines) ? doc.lines.map(String) : []))
+      .catch(() => []);
+    p.then((lines) => lines.length || songLines.delete(ref)); // retry a file that has not arrived yet
+    songLines.set(ref, p);
+  }
+  return songLines.get(ref);
+}
+const songMaxScroll = (item, lines, density) =>
+  Math.max(0, lines.length * SONG_CARD.row * density - (item.height - SONG_CARD.header * density));
+
+let measureCtx = null;
+/** One lyric line per ruled row, its font shrunk to fit the card's width. */
+function fillSongRows(rows, lines, item, k, density) {
+  measureCtx ??= document.createElement("canvas").getContext("2d");
+  const base = 20 * density * k;
+  const avail = Math.max(24, (item.width - 28 * density) * k);
+  measureCtx.font = `${base}px system-ui, sans-serif`;
+  rows.replaceChildren(...lines.map((line) => {
+    const row = el("div", "song-row", line);
+    const w = measureCtx.measureText(line).width;
+    Object.assign(row.style, {
+      height: `${SONG_CARD.row * density * k}px`,
+      lineHeight: `${SONG_CARD.row * density * k}px`,
+      fontSize: `${w > avail ? (base * avail) / w : base}px`,
+      paddingLeft: `${14 * density * k}px`,
+    });
+    return row;
+  }));
+  rows.scrollTop = Math.min(songScroll.get(item.id) ?? 0, songMaxScroll(item, lines, density)) * k;
+}
+
 const mediaUrl = (date, ref) => `/v1/media/${date}/${encodeURIComponent(ref)}`;
 const duration = (ms) => (ms > 0 ? `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}` : "");
 
@@ -174,9 +228,22 @@ function itemNode(item, date, cat, k, density) {
     case "hanzi":
       card(item.label || "Hanzi", item.score > 0 ? `${item.score}%` : "");
       break;
-    case "song":
-      card(`♪ ${item.label || "Song"}`, `${item.durationMs} 字${item.score > 0 ? ` · ${item.score}%` : ""}`);
+    case "song": {
+      const title = `♪ ${item.label || "Song"}`;
+      const sub = `${item.durationMs} 字${item.score > 0 ? ` · ${item.score}%` : ""}`;
+      if (songMode(item.height, density) === "title") {
+        card(title, sub);
+        break;
+      }
+      node.classList.add("card", "song");
+      const head = el("div", "song-head");
+      head.style.height = `${SONG_CARD.header * density * k}px`;
+      head.append(el("strong", null, title), el("small", null, sub));
+      const rows = el("div", "song-rows");
+      node.append(head, rows);
+      songLinesOf(date, item.ref).then((lines) => fillSongRows(rows, lines, item, k, density));
       break;
+    }
     case "text":
       node.classList.add("text");
       node.textContent = item.label;
@@ -316,9 +383,9 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
   function contentBottom() {
     let maxX = 0;
     let maxY = 0;
-    for (const it of state.items) {
-      maxX = Math.max(maxX, it.x + it.width);
-      maxY = Math.max(maxY, it.y + it.height);
+    for (const it of state.items) for (const [x, y] of itemCorners(it)) { // rotation included, like InkSheet.contentExtent
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
     }
     for (const s of state.strokes) for (const p of s.points) {
       maxX = Math.max(maxX, p.x + s.size);
@@ -619,6 +686,21 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
     const r = sheet.getBoundingClientRect();
     return [(e.clientX - r.left) / k, (e.clientY - r.top) / k];
   };
+  // A wheel over a 4-row song card scrolls its lyrics, not the page.
+  surface.addEventListener("wheel", (e) => {
+    if (e.ctrlKey) return; // a trackpad pinch zooms the browser
+    const [x, y] = toPage(e);
+    const it = itemAt(x, y);
+    if (it?.kind !== "song" || songMode(it.height, density) !== "compact") return;
+    const rows = itemsLayer.querySelector(`[data-id="${CSS.escape(it.id)}"] .song-rows`);
+    if (!rows || rows.scrollHeight <= rows.clientHeight + 1) return; // all rows fit: the page scrolls
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    const atEnd = dy < 0 ? rows.scrollTop <= 0 : rows.scrollTop + rows.clientHeight >= rows.scrollHeight - 1;
+    if (!dy || atEnd) return; // past the first or last row the page scrolls on
+    e.preventDefault();
+    rows.scrollTop += dy;
+    songScroll.set(it.id, rows.scrollTop / k);
+  }, { passive: false });
   let gesture = null;
   let gestureId = null; // the pointer that owns the gesture; others (a palm, a second finger) are ignored
 
@@ -831,12 +913,37 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
     if (near(box.x + box.w, box.y + box.h) && canScale()) return "scale";
     if (near(box.x + box.w / 2, box.y - 28 / k)) return "rotate";
     if (near(box.x + box.w, box.y)) return "delete";
+    if (songSelected() && near(box.x, box.y + dp(36))) return "size";
     if (playable() && near(box.x, box.y)) return "play";
     if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) return "move";
     return null;
   }
   const selectedItems = () => state.items.filter((it) => sel?.items.has(it.id));
   const canScale = () => sel && (sel.strokes.size || selectedItems().some((it) => !FIXED_SIZE.has(it.kind)));
+  const songSelected = () => {
+    const items = selectedItems();
+    return sel && !sel.strokes.size && items.length === 1 && items[0].kind === "song" ? items[0] : null;
+  };
+  /** The left-edge handle: title, 4 lyric rows, every row. The card snaps to the rules so each row sits on one. */
+  let sizing = false; // a size step waiting on its lyrics fetch: a second click must not queue another
+  async function cycleSongSize(song) {
+    if (sizing) return;
+    sizing = true;
+    const lines = await songLinesOf(date, song.ref).finally(() => (sizing = false));
+    const it = state.items.find((i) => i.id === song.id);
+    // Its file has not arrived yet, the card is gone or no longer selected, or a drag began meanwhile.
+    if (!lines.length || !it || songSelected()?.id !== it.id || gesture) return;
+    songScroll.delete(it.id);
+    const rule = dp(RULE_DP);
+    // Rows of a rotated card cannot sit on the rules, so it keeps its place.
+    const y = it.rotation ? it.y : Math.max(0, Math.round(it.y / rule) * rule);
+    const changed = { ...it, y, height: songNextHeight(it.height, lines.length, density) };
+    // A rotated card grows about its new centre: shift it back if a corner would leave the left or top of the sheet.
+    const corners = itemCorners(changed);
+    changed.x += Math.max(0, -Math.min(...corners.map(([cx]) => cx)));
+    changed.y += Math.max(0, -Math.min(...corners.map(([, cy]) => cy)));
+    commit({ strokes: state.strokes, items: state.items.map((i) => (i.id === it.id ? changed : i)) });
+  }
   const playable = () => {
     const items = selectedItems();
     return sel && !sel.strokes.size && items.length === 1 && (items[0].kind === "audio" || items[0].kind === "video") ? items[0] : null;
@@ -859,6 +966,10 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
       }
       if (handle === "play") {
         play(playable());
+        return null;
+      }
+      if (handle === "size") {
+        cycleSongSize(songSelected());
         return null;
       }
       if (handle) return startTransform(handle, box, x, y);
@@ -1135,6 +1246,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
       dot(box.x + box.w, box.y, "×");
       if (canScale()) dot(box.x + box.w, box.y + box.h, "⤡");
       if (playable()) dot(box.x, box.y, "▶");
+      if (songSelected()) dot(box.x, box.y + dp(36), "↕");
     }
     ctx.restore();
   }

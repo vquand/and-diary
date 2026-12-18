@@ -33,6 +33,15 @@ describe("web copies of the app's pins and brushes", () => {
     assert.deepEqual(literal(editor, "SWATCHES"), [...block.matchAll(/0x(\w{8})/g)].map(([, v]) => hex(v)));
   });
 
+  it("song card sizes match SongCardSize", () => {
+    const kt = read(`${kotlin}PaperItems.kt`);
+    const web = literal(editor, "SONG_CARD");
+    assert.deepEqual(
+      [web.title, web.titleMax, web.header, web.row, web.compactRows],
+      ["TITLE_DP", "TITLE_MAX_DP", "HEADER_DP", "ROW_DP", "COMPACT_ROWS"].map((name) => num(kt, `const val ${name}`)),
+    );
+  });
+
   it("pen, brush and eraser match DiaryBrushes", () => {
     const kt = read(`${kotlin}DiaryBrushes.kt`);
     const constant = (name: string) => num(kt, `const val ${name}`);
