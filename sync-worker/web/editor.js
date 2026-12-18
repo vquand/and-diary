@@ -383,9 +383,9 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
   function contentBottom() {
     let maxX = 0;
     let maxY = 0;
-    for (const it of state.items) {
-      maxX = Math.max(maxX, it.x + it.width);
-      maxY = Math.max(maxY, it.y + it.height);
+    for (const it of state.items) for (const [x, y] of itemCorners(it)) { // rotation included, like InkSheet.contentExtent
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
     }
     for (const s of state.strokes) for (const p of s.points) {
       maxX = Math.max(maxX, p.x + s.size);
@@ -928,7 +928,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
   async function cycleSongSize(song) {
     const lines = await songLinesOf(date, song.ref);
     const it = state.items.find((i) => i.id === song.id);
-    if (!lines.length || !it) return; // its file has not arrived yet, or the card is gone
+    if (!lines.length || !it || gesture) return; // its file has not arrived yet, the card is gone, or a drag began meanwhile
     songScroll.delete(it.id);
     const rule = dp(RULE_DP);
     // Rows of a rotated card cannot sit on the rules, so it keeps its place.
