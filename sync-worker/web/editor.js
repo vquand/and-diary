@@ -688,6 +688,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
   };
   // A wheel over a 4-row song card scrolls its lyrics, not the page.
   surface.addEventListener("wheel", (e) => {
+    if (e.ctrlKey) return; // a trackpad pinch zooms the browser
     const [x, y] = toPage(e);
     const it = itemAt(x, y);
     if (it?.kind !== "song" || songMode(it.height, density) !== "compact") return;
@@ -933,6 +934,10 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
     // Rows of a rotated card cannot sit on the rules, so it keeps its place.
     const y = it.rotation ? it.y : Math.max(0, Math.round(it.y / rule) * rule);
     const changed = { ...it, y, height: songNextHeight(it.height, lines.length, density) };
+    // A rotated card grows about its new centre: shift it back if a corner would leave the left or top of the sheet.
+    const corners = itemCorners(changed);
+    changed.x += Math.max(0, -Math.min(...corners.map(([cx]) => cx)));
+    changed.y += Math.max(0, -Math.min(...corners.map(([, cy]) => cy)));
     commit({ strokes: state.strokes, items: state.items.map((i) => (i.id === it.id ? changed : i)) });
   }
   const playable = () => {

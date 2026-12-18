@@ -3560,8 +3560,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             val height = SongCardSize.nextHeight(item.height, lines.size, density)
             // Rows of a rotated card cannot sit on the rules, so it keeps its place.
             val y = if (item.rotation != 0f) item.y else (Math.round(item.y / rule) * rule).coerceAtLeast(0f)
+            // A rotated card grows about its new centre: shift it back if a corner would leave the left or top of the sheet.
+            val b = LassoGeometry.rotatedRectBounds(item.x, y, item.width, height, item.rotation)
+            val resized = item.copy(x = item.x + maxOf(0f, -b[0]), y = y + maxOf(0f, -b[1]), height = height)
             val previous = HistorySnapshot(strokes, items)
-            if (commitChange(previous, strokes, items.map { if (it.id == item.id) it.copy(y = y, height = height) else it })) {
+            if (commitChange(previous, strokes, items.map { if (it.id == item.id) resized else it })) {
                 itemRenderer.songScroll.remove(item.id)
                 recomputeSelectionBounds()
             }
