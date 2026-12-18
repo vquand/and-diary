@@ -79,7 +79,8 @@ async function addToDay(hit: Hit) {
   if (!(density > 0)) {
     for (const d of changes.days) {
       for (const it of d.itemsJson && !d.deleted ? JSON.parse(d.itemsJson) : []) {
-        if (it.kind === "song") density = Number(it.height) / 72;
+        // An expanded song card (lyric rows) is taller than half its width; a 72dp title card never is.
+        if (it.kind === "song" && Number(it.height) < Number(it.width) / 2) density = Number(it.height) / 72;
         else if (it.kind === "audio" && !(density > 0)) density = Number(it.height) / 58;
       }
     }

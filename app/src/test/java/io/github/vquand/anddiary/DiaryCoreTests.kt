@@ -2164,4 +2164,21 @@ class DiaryCoreTests {
         dwell.settle { _, _, t, _ -> ring.add(t) }
         assertTrue(ring.isEmpty())
     }
+
+    @Test
+    fun songCardSizeCyclesTitleCompactComplete() {
+        val d = 2f
+        val title = SongCardSize.TITLE_DP * d
+        val compact = SongCardSize.nextHeight(title, 10, d)
+        assertEquals((64f + 4 * 32f) * d, compact, 0f)
+        assertEquals(SongCardSize.Mode.COMPACT, SongCardSize.mode(compact, d))
+        val complete = SongCardSize.nextHeight(compact, 10, d)
+        assertEquals((64f + 10 * 32f) * d, complete, 0f)
+        assertEquals(SongCardSize.Mode.COMPLETE, SongCardSize.mode(complete, d))
+        assertEquals(title, SongCardSize.nextHeight(complete, 10, d), 0f)
+        // Four rows or fewer: the 4-row step is the whole song, so it goes title, all rows, title.
+        val short = SongCardSize.nextHeight(title, 3, d)
+        assertEquals((64f + 3 * 32f) * d, short, 0f)
+        assertEquals(title, SongCardSize.nextHeight(short, 3, d), 0f)
+    }
 }

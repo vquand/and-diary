@@ -214,17 +214,19 @@ internal class PaperItemRenderer(
                 withCardStroke(if (practiced) paperPalette.accent else paperPalette.rule, cardStroke.strokeWidth) {
                     canvas.drawRoundRect(rect, corner, corner, cardStroke)
                 }
+                val mode = SongCardSize.mode(item.height, density)
+                val headerCy = if (mode == SongCardSize.Mode.TITLE) rect.centerY() else rect.top + SongCardSize.HEADER_DP / 2f * density
                 val noteCx = rect.left + 28f * density
-                val noteCy = rect.centerY()
                 badgeFill.color = paperPalette.accent
-                canvas.drawCircle(noteCx, noteCy, 16f * density, badgeFill)
-                val noteBase = noteCy - (badgeText.descent() + badgeText.ascent()) / 2f
+                canvas.drawCircle(noteCx, headerCy, 16f * density, badgeFill)
+                val noteBase = headerCy - (badgeText.descent() + badgeText.ascent()) / 2f
                 canvas.drawText("♪", noteCx, noteBase, badgeText)
                 val textX = rect.left + 54f * density
                 val maxTextW = (rect.right - textX - 10f * density).coerceAtLeast(24f * density)
-                canvas.drawText(ellipsize(item.label.ifBlank { "Song" }, labelPaint, maxTextW), textX, rect.centerY() - 3f * density, labelPaint)
+                canvas.drawText(ellipsize(item.label.ifBlank { "Song" }, labelPaint, maxTextW), textX, headerCy - 3f * density, labelPaint)
                 val sub = if (practiced) "${item.durationMs} 字 · ${item.score}%" else "${item.durationMs} 字"
-                canvas.drawText(sub, textX, rect.centerY() + 15f * density, subLabelPaint)
+                canvas.drawText(sub, textX, headerCy + 15f * density, subLabelPaint)
+                if (mode != SongCardSize.Mode.TITLE) drawSongRows(canvas, item, itemsStore)
             }
 
             PaperItemKind.CONTOUR -> {
@@ -502,6 +504,67 @@ internal class PaperItemRenderer(
         }
     }
 
+    private val songLines = LruCache<String, List<String>>(16)
+
+    /** In-memory scroll of each 4-row song card, by item id; not saved. */
+    val songScroll = HashMap<String, Float>()
+
+    /** Lyric rows of a song card, cached by `ref` (each save writes a new file). Empty until its file exists. */
+    fun songLinesFor(item: PaperItem, itemsStore: PaperItemsStore): List<String> {
+        songLines.get(item.ref)?.let { return it }
+        // shortcut: parses the whole .song.json on the UI thread once per save; move off-thread if big songs stutter.
+        val lines = itemsStore.readSong(item)?.lines ?: return emptyList()
+        songLines.put(item.ref, lines)
+        return lines
+    }
+
+    fun songMaxScroll(item: PaperItem, itemsStore: PaperItemsStore): Float {
+        val visible = item.height - SongCardSize.HEADER_DP * density
+        return (songLinesFor(item, itemsStore).size * SongCardSize.ROW_DP * density - visible).coerceAtLeast(0f)
+    }
+
+    private val lyricPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paperPalette.text }
+
+    /** One lyric line per 32dp ruled row, shrunk to fit the card's width. */
+    private fun drawSongRows(canvas: Canvas, item: PaperItem, itemsStore: PaperItemsStore) {
+        val lines = songLinesFor(item, itemsStore)
+        val rowH = SongCardSize.ROW_DP * density
+        val top = rect.top + SongCardSize.HEADER_DP * density
+        val maxScroll = songMaxScroll(item, itemsStore)
+        val scroll = (songScroll[item.id] ?: 0f).coerceIn(0f, maxScroll)
+        val left = rect.left + 14f * density
+        val avail = (rect.width() - 28f * density).coerceAtLeast(24f * density)
+        val save = canvas.save()
+        canvas.clipRect(rect.left, top, rect.right, rect.bottom)
+        withCardStroke(paperPalette.rule, 1f * density) {
+            canvas.drawLine(rect.left, top, rect.right, top, cardStroke)
+        }
+        val first = (scroll / rowH).toInt()
+        val last = minOf(lines.size - 1, ((scroll + rect.bottom - top) / rowH).toInt())
+        for (i in first..last) {
+            val rowTop = top + i * rowH - scroll
+            lyricPaint.textSize = 20f * density
+            val w = lyricPaint.measureText(lines[i])
+            if (w > avail) lyricPaint.textSize *= avail / w
+            val baseline = rowTop + rowH / 2f - (lyricPaint.descent() + lyricPaint.ascent()) / 2f
+            canvas.drawText(lines[i], left, baseline, lyricPaint)
+            if (i < lines.size - 1) {
+                withCardStroke(paperPalette.rule, 1f * density) {
+                    canvas.drawLine(rect.left + 8f * density, rowTop + rowH, rect.right - 8f * density, rowTop + rowH, cardStroke)
+                }
+            }
+        }
+        if (maxScroll > 0f) {
+            val trackH = rect.bottom - top - 8f * density
+            val thumbH = (trackH * (rect.bottom - top) / (rect.bottom - top + maxScroll)).coerceAtLeast(16f * density)
+            val thumbTop = top + 4f * density + (trackH - thumbH) * scroll / maxScroll
+            withCardStroke(paperPalette.muted, 3f * density) {
+                canvas.drawLine(rect.right - 5f * density, thumbTop, rect.right - 5f * density, thumbTop + thumbH, cardStroke)
+            }
+        }
+        canvas.restoreToCount(save)
+    }
+
     fun drawSelectionHandles(
         canvas: Canvas,
         item: PaperItem,
@@ -527,6 +590,7 @@ internal class PaperItemRenderer(
                 rect,
                 allowResize = !item.kind.isFixedSize,
                 allowEdit = item.kind == PaperItemKind.CONTOUR,
+                allowSongSize = item.kind == PaperItemKind.SONG,
                 confirmingDelete = confirmingDelete,
                 minPillLeft = if (rotated) Float.NEGATIVE_INFINITY else viewportLeft + 4f * density,
                 minPillTop = if (rotated) Float.NEGATIVE_INFINITY else viewportOffset + 4f * density,
@@ -564,11 +628,18 @@ internal class PaperItemRenderer(
         box: RectF,
         allowResize: Boolean,
         allowEdit: Boolean = false,
+        allowSongSize: Boolean = false,
         confirmingDelete: Boolean = false,
         minPillLeft: Float = 4f * density,
         minPillTop: Float = 4f * density,
     ) {
         val handleR = 12f * density
+        if (allowSongSize) {
+            val cy = LassoGeometry.songSizeIconCenterY(box.top, density)
+            badgeFill.color = paperPalette.accent
+            canvas.drawCircle(box.left, cy, handleR, badgeFill)
+            drawSongSizeIcon(canvas, box.left, cy)
+        }
         if (allowEdit) {
             badgeFill.color = paperPalette.text
             canvas.drawCircle(box.left, box.top, handleR, badgeFill)
@@ -662,6 +733,17 @@ internal class PaperItemRenderer(
             canvas.drawPath(trianglePath, cardStroke)
             pillRect.set(cx - 4.6f * density, cy - 3.0f * density, cx + 3.0f * density, cy + 4.6f * density)
             canvas.drawRoundRect(pillRect, r, r, cardStroke)
+        }
+    }
+
+    /** Up and down chevrons: the song card's size step. */
+    private fun drawSongSizeIcon(canvas: Canvas, cx: Float, cy: Float) {
+        withCardStroke(paperPalette.paper, 1.6f * density) {
+            val w = 3.6f * density
+            canvas.drawLine(cx - w, cy - 2.2f * density, cx, cy - 5.8f * density, cardStroke)
+            canvas.drawLine(cx, cy - 5.8f * density, cx + w, cy - 2.2f * density, cardStroke)
+            canvas.drawLine(cx - w, cy + 2.2f * density, cx, cy + 5.8f * density, cardStroke)
+            canvas.drawLine(cx, cy + 5.8f * density, cx + w, cy + 2.2f * density, cardStroke)
         }
     }
 
