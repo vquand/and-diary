@@ -113,7 +113,7 @@ function drawStroke(ctx, s) {
 
 /** "title", "compact" (4 rows, scrolled inside) or "complete" (every row), from the card's height. */
 function songMode(height, density) {
-  if (height < 100 * density) return "title";
+  if (height < 84 * density) return "title"; // halfway between the title (72dp) and one lyric row (96dp)
   return height <= (SONG_CARD.header + SONG_CARD.row * SONG_CARD.compactRows + 1) * density ? "compact" : "complete";
 }
 
@@ -692,7 +692,7 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
     const it = itemAt(x, y);
     if (it?.kind !== "song" || songMode(it.height, density) !== "compact") return;
     const rows = itemsLayer.querySelector(`[data-id="${CSS.escape(it.id)}"] .song-rows`);
-    if (!rows || rows.scrollHeight <= rows.clientHeight) return;
+    if (!rows || rows.scrollHeight <= rows.clientHeight + 1) return; // all rows fit: the page scrolls
     e.preventDefault();
     rows.scrollTop += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
     songScroll.set(it.id, rows.scrollTop / k);

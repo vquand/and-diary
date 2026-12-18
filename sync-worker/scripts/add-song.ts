@@ -77,13 +77,17 @@ async function addToDay(hit: Hit) {
   // Page units are the tablet's pixels; fixed-size cards tell its density (song 72dp, audio 58dp).
   let density = densityArg ? Number(densityArg) : NaN;
   if (!(density > 0)) {
+    let audio = NaN;
+    let song = NaN;
     for (const d of changes.days) {
       for (const it of d.itemsJson && !d.deleted ? JSON.parse(d.itemsJson) : []) {
-        // An expanded song card (lyric rows) is taller than half its width; a 72dp title card never is.
-        if (it.kind === "song" && Number(it.height) < Number(it.width) / 2) density = Number(it.height) / 72;
-        else if (it.kind === "audio" && !(density > 0)) density = Number(it.height) / 58;
+        if (it.kind === "audio") audio = Number(it.height) / 58;
+        // A title card is 72dp tall and 210-280dp wide (height under 0.343 of width); a card showing
+        // lyric rows is at least 96dp tall (0.343 or more), so only title cards tell the density.
+        else if (it.kind === "song" && Number(it.height) < Number(it.width) * 0.34) song = Number(it.height) / 72;
       }
     }
+    density = audio > 0 ? audio : song;
   }
   if (!(density > 0 && density < 10)) throw new Error("cannot tell the tablet's screen density: pass --density (e.g. 2.25)");
   let bottom = 0;

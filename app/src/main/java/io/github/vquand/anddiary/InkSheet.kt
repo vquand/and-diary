@@ -3072,7 +3072,9 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
                             pageInverse.mapVectors(mapBuf)
                             val song = scroll.songId?.let { id -> items.firstOrNull { it.id == id } }
                             if (song != null) {
-                                itemRenderer.songScroll[song.id] = (scroll.songStart + mapBuf[1])
+                                // Along the card's own axis, so a rotated card scrolls with the finger.
+                                val (_, cardDy) = LassoGeometry.rotatePoint(mapBuf[0], mapBuf[1], 0f, 0f, -song.rotation)
+                                itemRenderer.songScroll[song.id] = (scroll.songStart + cardDy)
                                     .coerceIn(0f, itemRenderer.songMaxScroll(song, itemsStore))
                             } else {
                                 // A two-finger pan can leave the offset outside the bounds; never jump back in one frame.

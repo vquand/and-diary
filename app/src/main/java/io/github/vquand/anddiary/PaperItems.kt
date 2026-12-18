@@ -72,7 +72,7 @@ internal object SongCardSize {
     enum class Mode { TITLE, COMPACT, COMPLETE }
 
     fun mode(heightPx: Float, density: Float): Mode = when {
-        heightPx < 100f * density -> Mode.TITLE
+        heightPx < 84f * density -> Mode.TITLE // halfway between the title (72dp) and one lyric row (96dp)
         heightPx <= (HEADER_DP + ROW_DP * COMPACT_ROWS + 1f) * density -> Mode.COMPACT
         else -> Mode.COMPLETE
     }
