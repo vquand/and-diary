@@ -82,8 +82,8 @@ async function addToDay(hit: Hit) {
     for (const d of changes.days) {
       for (const it of d.itemsJson && !d.deleted ? JSON.parse(d.itemsJson) : []) {
         if (it.kind === "audio") audio = Number(it.height) / 58;
-        // A title card is 72dp tall and 210-280dp wide (height under 0.343 of width); a card showing
-        // lyric rows is at least 96dp tall (0.343 or more), so only title cards tell the density.
+        // A title card is 72dp tall and 210-280dp wide; a card showing lyric rows is at least 96dp
+        // (0.343 of 280dp or more). Under 0.34 of the width is a title card over 212dp wide, never rows.
         else if (it.kind === "song" && Number(it.height) < Number(it.width) * 0.34) song = Number(it.height) / 72;
       }
     }

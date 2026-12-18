@@ -37,8 +37,8 @@ describe("web copies of the app's pins and brushes", () => {
     const kt = read(`${kotlin}PaperItems.kt`);
     const web = literal(editor, "SONG_CARD");
     assert.deepEqual(
-      [web.title, web.header, web.row, web.compactRows],
-      ["TITLE_DP", "HEADER_DP", "ROW_DP", "COMPACT_ROWS"].map((name) => num(kt, `const val ${name}`)),
+      [web.title, web.titleMax, web.header, web.row, web.compactRows],
+      ["TITLE_DP", "TITLE_MAX_DP", "HEADER_DP", "ROW_DP", "COMPACT_ROWS"].map((name) => num(kt, `const val ${name}`)),
     );
   });
 

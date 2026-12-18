@@ -40,7 +40,7 @@ const MEDIA_KINDS = new Set(["photo", "video", "audio", "contour", "song"]);
 // PaperItemKind.isFixedSize: these move and rotate but keep their size.
 const FIXED_SIZE = new Set(["audio", "song", "text"]);
 // SongCardSize.kt: a song card's size is its height, in dp: title only, a header and one ruled row per lyric line.
-const SONG_CARD = { title: 72, header: 64, row: 32, compactRows: 4 };
+const SONG_CARD = { title: 72, titleMax: 84, header: 64, row: 32, compactRows: 4 };
 
 // ---- Typed text: `ref` is `font|sizeDp|AARRGGBB`, read by the app's TextStyle ----------------
 
@@ -113,7 +113,7 @@ function drawStroke(ctx, s) {
 
 /** "title", "compact" (4 rows, scrolled inside) or "complete" (every row), from the card's height. */
 function songMode(height, density) {
-  if (height < 84 * density) return "title"; // halfway between the title (72dp) and one lyric row (96dp)
+  if (height < SONG_CARD.titleMax * density) return "title";
   return height <= (SONG_CARD.header + SONG_CARD.row * SONG_CARD.compactRows + 1) * density ? "compact" : "complete";
 }
 
@@ -693,8 +693,11 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
     if (it?.kind !== "song" || songMode(it.height, density) !== "compact") return;
     const rows = itemsLayer.querySelector(`[data-id="${CSS.escape(it.id)}"] .song-rows`);
     if (!rows || rows.scrollHeight <= rows.clientHeight + 1) return; // all rows fit: the page scrolls
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    const atEnd = dy < 0 ? rows.scrollTop <= 0 : rows.scrollTop + rows.clientHeight >= rows.scrollHeight - 1;
+    if (!dy || atEnd) return; // past the first or last row the page scrolls on
     e.preventDefault();
-    rows.scrollTop += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    rows.scrollTop += dy;
     songScroll.set(it.id, rows.scrollTop / k);
   }, { passive: false });
   let gesture = null;
@@ -927,7 +930,9 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
     if (!lines.length || !it) return; // its file has not arrived yet, or the card is gone
     songScroll.delete(it.id);
     const rule = dp(RULE_DP);
-    const changed = { ...it, y: Math.max(0, Math.round(it.y / rule) * rule), height: songNextHeight(it.height, lines.length, density) };
+    // Rows of a rotated card cannot sit on the rules, so it keeps its place.
+    const y = it.rotation ? it.y : Math.max(0, Math.round(it.y / rule) * rule);
+    const changed = { ...it, y, height: songNextHeight(it.height, lines.length, density) };
     commit({ strokes: state.strokes, items: state.items.map((i) => (i.id === it.id ? changed : i)) });
   }
   const playable = () => {

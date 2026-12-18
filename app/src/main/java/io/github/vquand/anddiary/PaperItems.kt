@@ -65,6 +65,9 @@ internal enum class PaperItemKind(val wire: String) {
  */
 internal object SongCardSize {
     const val TITLE_DP = 72f
+
+    /** Under this a card shows only its title: halfway between the title (72dp) and one lyric row (96dp). */
+    const val TITLE_MAX_DP = 84f
     const val HEADER_DP = 64f
     const val ROW_DP = 32f
     const val COMPACT_ROWS = 4
@@ -72,7 +75,7 @@ internal object SongCardSize {
     enum class Mode { TITLE, COMPACT, COMPLETE }
 
     fun mode(heightPx: Float, density: Float): Mode = when {
-        heightPx < 84f * density -> Mode.TITLE // halfway between the title (72dp) and one lyric row (96dp)
+        heightPx < TITLE_MAX_DP * density -> Mode.TITLE
         heightPx <= (HEADER_DP + ROW_DP * COMPACT_ROWS + 1f) * density -> Mode.COMPACT
         else -> Mode.COMPLETE
     }

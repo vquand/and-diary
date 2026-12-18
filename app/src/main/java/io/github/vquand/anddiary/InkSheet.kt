@@ -3558,10 +3558,11 @@ class InkSheet(context: Context, date: LocalDate) : LinearLayout(context) {
             if (lines.isEmpty()) return // its file has not arrived yet
             val rule = 32f * density
             val height = SongCardSize.nextHeight(item.height, lines.size, density)
-            val y = (Math.round(item.y / rule) * rule).coerceAtLeast(0f)
+            // Rows of a rotated card cannot sit on the rules, so it keeps its place.
+            val y = if (item.rotation != 0f) item.y else (Math.round(item.y / rule) * rule).coerceAtLeast(0f)
             val previous = HistorySnapshot(strokes, items)
-            itemRenderer.songScroll.remove(item.id)
             if (commitChange(previous, strokes, items.map { if (it.id == item.id) it.copy(y = y, height = height) else it })) {
+                itemRenderer.songScroll.remove(item.id)
                 recomputeSelectionBounds()
             }
             invalidate()
