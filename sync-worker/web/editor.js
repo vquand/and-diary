@@ -925,10 +925,14 @@ export function openDayEditor({ host, date, day, strokes, cat, density, plugins,
     return sel && !sel.strokes.size && items.length === 1 && items[0].kind === "song" ? items[0] : null;
   };
   /** The left-edge handle: title, 4 lyric rows, every row. The card snaps to the rules so each row sits on one. */
+  let sizing = false; // a size step waiting on its lyrics fetch: a second click must not queue another
   async function cycleSongSize(song) {
-    const lines = await songLinesOf(date, song.ref);
+    if (sizing) return;
+    sizing = true;
+    const lines = await songLinesOf(date, song.ref).finally(() => (sizing = false));
     const it = state.items.find((i) => i.id === song.id);
-    if (!lines.length || !it || gesture) return; // its file has not arrived yet, the card is gone, or a drag began meanwhile
+    // Its file has not arrived yet, the card is gone or no longer selected, or a drag began meanwhile.
+    if (!lines.length || !it || songSelected()?.id !== it.id || gesture) return;
     songScroll.delete(it.id);
     const rule = dp(RULE_DP);
     // Rows of a rotated card cannot sit on the rules, so it keeps its place.

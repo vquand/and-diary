@@ -211,10 +211,12 @@ internal class PaperItemRenderer(
                 val practiced = item.score > 0
                 cardFill.color = if (practiced) paperPalette.paper else paperPalette.paperSoft
                 canvas.drawRoundRect(rect, corner, corner, cardFill)
+                val mode = SongCardSize.mode(item.height, density)
+                // Rows first, so the card's border is drawn over their rules and stays whole.
+                if (mode != SongCardSize.Mode.TITLE) drawSongRows(canvas, item, itemsStore)
                 withCardStroke(if (practiced) paperPalette.accent else paperPalette.rule, cardStroke.strokeWidth) {
                     canvas.drawRoundRect(rect, corner, corner, cardStroke)
                 }
-                val mode = SongCardSize.mode(item.height, density)
                 val headerCy = if (mode == SongCardSize.Mode.TITLE) rect.centerY() else rect.top + SongCardSize.HEADER_DP / 2f * density
                 val noteCx = rect.left + 28f * density
                 badgeFill.color = paperPalette.accent
@@ -226,7 +228,6 @@ internal class PaperItemRenderer(
                 canvas.drawText(ellipsize(item.label.ifBlank { "Song" }, labelPaint, maxTextW), textX, headerCy - 3f * density, labelPaint)
                 val sub = if (practiced) "${item.durationMs} 字 · ${item.score}%" else "${item.durationMs} 字"
                 canvas.drawText(sub, textX, headerCy + 15f * density, subLabelPaint)
-                if (mode != SongCardSize.Mode.TITLE) drawSongRows(canvas, item, itemsStore)
             }
 
             PaperItemKind.CONTOUR -> {
